@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+backend/.venv/
+.venv/
+*.egg-info/
+.pytest_cache/
+# Node / build
+frontend/node_modules/
+frontend/dist/
+# App data: index, thumbnails, face crops, models, vectors, downloads, settings, login token
+/data/
+# OS
+._*
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
