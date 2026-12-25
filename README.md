@@ -89,6 +89,15 @@ The synthetic library has made-up vectors and file names, so this measures speed
 
 ## Setup
 
+**Quick way (macOS/Linux):** with uv, Node (or fnm) and Docker Desktop installed, run this once from the repo folder:
+
+```bash
+./setup.sh   # Python + UI libraries, UI build, Qdrant image and container, data folder, AI models (~2 GB)
+./run.sh     # start Simillery (rebuilds the UI first)
+```
+
+Both scripts are safe to run again, and they always use the project's own `backend/.venv`, even if your shell points uv at a shared environment (`UV_PROJECT_ENVIRONMENT`). Or step by step:
+
 The Python side uses [uv](https://docs.astral.sh/uv/). Install it once with `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS/Linux) or `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows).
 
 ```bash

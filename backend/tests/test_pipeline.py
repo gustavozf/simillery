@@ -182,3 +182,18 @@ def test_docker_container_moved_to_data_folder(tmp_path, monkeypatch):
     calls = log.read_text().splitlines()
     assert calls[1] == "rm -f simillery-qdrant"
     assert f"{storage.resolve()}:/qdrant/storage" in calls[-1] and calls[-1].startswith("run ")
+
+
+def test_setup_prepares_data_folder(tmp_path):
+    """`simillery --setup`: data folder, SQLite schema and both vector collections, ready before the first start."""
+    from simillery.__main__ import setup
+    from simillery.vectors import FACES, MEDIA
+
+    setup(tmp_path / "data")
+    setup(tmp_path / "data")  # running it again is harmless
+    app = App(tmp_path / "data", start_downloads=False)
+    try:
+        assert app.db.one("SELECT count(*) FROM media")[0] == 0
+        assert app.vectors.client.collection_exists(MEDIA) and app.vectors.client.collection_exists(FACES)
+    finally:
+        app.vectors.close()

@@ -1,6 +1,7 @@
 """Run Simillery: `uv run simillery` starts the engine and opens the app in your browser.
 
-Options: --port 47821, --data-dir DIR, --no-browser (just print the link).
+Options: --port 47821, --data-dir DIR, --no-browser (just print the link),
+--setup (prepare the data folder, Qdrant and the models, then exit; used by setup.sh).
 """
 from __future__ import annotations
 
@@ -31,16 +32,46 @@ def _browser_token(data_dir: Path) -> str:
     return t
 
 
+def setup(data_dir: Path | None) -> None:
+    """One-time preparation: data folder and SQLite schema, vector database, AI models. Safe to run again."""
+    from .app import App
+    from .vectors import FACES, MEDIA
+
+    sg = App(data_dir, start_downloads=False)  # creates the folders and the SQLite schema
+    print(f"Data folder: {sg.paths.data}", flush=True)
+    hw = sg.hardware
+    print(f"Hardware: {hw['name']}" + ("" if hw["gpu"] else " (no GPU found: indexing will be slower)"), flush=True)
+    print("Downloading / loading the image model (SigLIP 2)...", flush=True)
+    sg.clip._load()
+    print("Downloading / loading the face models (InsightFace buffalo_l)...", flush=True)
+    sg.faces._load()
+    if sg.vectors.mode == "server":
+        print(f"Waiting for Qdrant at {sg.vectors.url} (starting the Docker container if needed)...", flush=True)
+        for _ in range(120):  # App() is already starting the container in the background
+            if sg.vectors.healthy():
+                break
+            time.sleep(1)
+        else:
+            raise SystemExit(f"Qdrant did not come up: {sg.vectors.error}")
+    sg.vectors.ensure(MEDIA, sg.clip.dim)
+    sg.vectors.ensure(FACES, 512)
+    print(f"Vector database ready ({sg.vectors.mode}).", flush=True)
+    sg.vectors.close()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="simillery")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=47821)
     ap.add_argument("--data-dir", type=Path, default=None)
     ap.add_argument("--no-browser", action="store_true", help="don't open the browser")
+    ap.add_argument("--setup", action="store_true", help="prepare data folder, vector database and models, then exit")
     a = ap.parse_args()
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("Simillery only listens on this computer (127.0.0.1).")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if a.setup:
+        return setup(a.data_dir)
 
     from .app import App
     from .server import create_app, static_dir

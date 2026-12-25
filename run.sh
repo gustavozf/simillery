@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Simillery keeps its own Python environment in backend/.venv, even when the shell points uv elsewhere
+export UV_PROJECT_ENVIRONMENT="$PWD/backend/.venv"
+unset VIRTUAL_ENV
+
 # Node from frontend/.node-version via fnm, when fnm is installed
 if command -v fnm >/dev/null 2>&1; then
   eval "$(fnm env --shell bash)"
