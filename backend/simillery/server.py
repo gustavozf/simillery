@@ -83,7 +83,7 @@ def create_app(app: App | None = None, token: str | None = None) -> FastAPI:
     # ------------------------------------------------------------ auth & status
     @api.get("/api/health")
     def health():
-        return {"ok": True, "app": "simillery", "version": "0.1.0"}
+        return {"ok": True, "app": "simillery", "version": "0.2.0"}
 
     @api.get("/api/auth/login")
     def login(token_: str = Query("", alias="token")):

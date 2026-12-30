@@ -395,7 +395,7 @@ export function SettingsPage() {
         <section className="panel">
           <h2>About</h2>
           <p className="muted small">
-            Simillery 0.1.0. App data (index, thumbnails, vectors, models) is stored in <span className="path-inline">{s.data_dir}</span>. Face models are InsightFace
+            Simillery 0.2.0. App data (index, thumbnails, vectors, models) is stored in <span className="path-inline">{s.data_dir}</span>. Face models are InsightFace
             buffalo_l (non-commercial research license).
           </p>
         </section>
