@@ -5,7 +5,7 @@ import { api } from "../api";
 let tagCache: string[] | null = null;
 
 /** Chip input with autocomplete from existing tags. */
-export function TagInput({ value, onChange, placeholder = "Add a tag…" }: { value: string[]; onChange: (t: string[]) => void; placeholder?: string }) {
+export function TagInput({ value, onChange, placeholder = "Add a tag…", autoFocus }: { value: string[]; onChange: (t: string[]) => void; placeholder?: string; autoFocus?: boolean }) {
   const [text, setText] = useState("");
   const [all, setAll] = useState<string[]>(tagCache ?? []);
   useEffect(() => {
@@ -42,6 +42,8 @@ export function TagInput({ value, onChange, placeholder = "Add a tag…" }: { va
               add(text);
             } else if (e.key === "Backspace" && !text && value.length) onChange(value.slice(0, -1));
           }}
+          onBlur={() => add(text)}
+          autoFocus={autoFocus}
           aria-label="Add tag"
         />
       </div>

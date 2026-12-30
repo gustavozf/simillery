@@ -2,25 +2,36 @@ import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY
 import { LayoutGrid, Network, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, Cluster, thumbUrl } from "../api";
-import { fmtCount, go, useApp } from "../store";
+import { fmtCount, go, scoreKind, useApp } from "../store";
 import { Mosaic } from "./GalleriesPage";
 
 type Data = Awaited<ReturnType<typeof api.clusters>>;
+let kept: { key: string; data: Data } | null = null; // shown at once when coming back to this page
 
 export function ClustersPage() {
   const app = useApp();
   const [view, setView] = useState<"grid" | "map">("grid");
-  const [data, setData] = useState<Data | null>(null);
+  const kind = scoreKind(app.query);
+  const minScore = kind && app.minScore(kind);
+  const key = JSON.stringify([app.query, minScore, app.dataVersion, app.settings.cluster_min_similarity, app.settings.cluster_min_size]);
+  const [data, setData] = useState<Data | null>(kept?.key === key ? kept.data : null);
   const [gran, setGran] = useState<string>(app.settings.cluster_granularity ?? "normal");
   const building = !!app.status?.jobs.some((j) => j.kind === "clusters" && j.status === "running");
 
+  const job = app.status?.jobs.find((j) => j.kind === "clusters");
+  const lastBuild = job && `${job.id} ${job.status}`; // changes even when a build ends between two looks at the status
+
   useEffect(() => {
-    let alive = true;
-    api.clusters(app.query).then((d) => alive && setData(d));
-    return () => {
-      alive = false;
-    };
-  }, [app.query, app.dataVersion, building, app.settings.cluster_min_similarity, app.settings.cluster_min_size]);
+    const ctrl = new AbortController();
+    api
+      .clusters({ ...app.query, ...(minScore !== null ? { min_score: minScore } : {}) }, ctrl.signal)
+      .then((d) => {
+        kept = { key, data: d };
+        setData(d);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [key, lastBuild]); // eslint-disable-line react-hooks/exhaustive-deps
   const [minSim, setMinSim] = useState<number>(app.settings.cluster_min_similarity ?? 0);
   const saveSetting = (patch: Record<string, unknown>) => api.saveSettings(patch).then(app.setSettings);
 
@@ -112,7 +123,16 @@ export function ClustersPage() {
   );
 }
 
-type Node = SimulationNodeDatum & { c: Cluster; r: number; img?: HTMLImageElement };
+type Node = SimulationNodeDatum & { c: Cluster; r: number; img?: HTMLImageElement | HTMLCanvasElement };
+
+/** A few pixels of the picture, drawn large later: blurred in every browser (Safari has no canvas filters). */
+function smeared(img: HTMLImageElement): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = 6;
+  c.height = Math.max(1, Math.round((6 * img.height) / img.width));
+  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
 
 function ClusterMap({ data, blur }: { data: Data; blur: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -136,9 +156,11 @@ function ClusterMap({ data, blur }: { data: Data; blur: boolean }) {
     for (const n of nodes) {
       if (!n.c.cover_ids[0]) continue;
       const img = new Image();
-      img.onload = () => draw.current();
+      img.onload = () => {
+        n.img = blur ? smeared(img) : img;
+        draw.current();
+      };
       img.src = thumbUrl(n.c.cover_ids[0]);
-      n.img = img;
     }
 
     const resize = () => {
@@ -164,7 +186,6 @@ function ClusterMap({ data, blur }: { data: Data; blur: boolean }) {
         ctx.lineTo(l.target.x!, l.target.y!);
         ctx.stroke();
       }
-      ctx.filter = blur ? "blur(8px)" : "none";
       for (const n of nodes) {
         ctx.save();
         ctx.beginPath();
@@ -173,15 +194,14 @@ function ClusterMap({ data, blur }: { data: Data; blur: boolean }) {
         ctx.fillStyle = "#1e2128";
         ctx.fill();
         ctx.clip();
-        if (n.img?.complete && n.img.naturalWidth) {
-          const s = Math.max((n.r * 2) / n.img.naturalWidth, (n.r * 2) / n.img.naturalHeight);
-          const w = n.img.naturalWidth * s;
-          const h = n.img.naturalHeight * s;
+        if (n.img?.width) {
+          const s = Math.max((n.r * 2) / n.img.width, (n.r * 2) / n.img.height);
+          const w = n.img.width * s;
+          const h = n.img.height * s;
           ctx.drawImage(n.img, n.x! - w / 2, n.y! - h / 2, w, h);
         }
         ctx.restore();
       }
-      ctx.filter = "none";
       for (const n of nodes) {
         ctx.beginPath();
         ctx.arc(n.x!, n.y!, n.r, 0, Math.PI * 2);

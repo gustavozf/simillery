@@ -14,15 +14,31 @@ Everything runs on your computer: no cloud, no accounts.
 
 ## Features
 
-- **Folders become galleries.** Add one or more folders; every subfolder that holds media is a gallery. Your originals are **never modified**.
+**Finding**
 - **Search by meaning.** Type "kids playing in snow" (SigLIP 2 image–text embeddings). Or use **Exact** mode for file names, folders, tags and notes.
-- **Find this face.** Faces are detected with a rough estimate of age and gender. Click a face in the viewer to find every photo or video with that person. You don't need to name anyone.
-- **More like this.** Every item has a "Similar" button.
-- **Filters** for type, date, camera, tags, faces (gender, age range), folder and name. They work the same everywhere, clusters included.
+- **Search with any picture.** Drop, paste or choose an image that is not in your library to find what looks like it, or who is in it.
+- **Find this face.** Faces are detected with a rough estimate of age and gender. Click a face in the viewer to find every photo or video with that person.
+- **People.** The faces that turn up most, grouped by person. No names needed.
+- **More like this.** Every item has a "Similar" button. In the viewer, the **Similar** and **Faces** tabs show the closest images and the closest faces; choose how many in Settings.
+- **Minimum similarity.** Hide weak matches while searching (slider above the results, or **Filters**), with your own defaults in Settings.
+- **Filters** for type, date, camera, tags, faces (gender, age range), gallery, folder and name. They work the same everywhere, clusters included. **Save** a search to keep it in the sidebar.
 - **Clusters.** The whole library is grouped by visual similarity. There are two views: a grid of cluster cards, and a zoomable map.
-- **Favorites, tags, notes, hide**, a global **blur-all** toggle (`B`), and an optional **PIN** to open the app.
-- **Downloads** with [gallery-dl](https://github.com/mikf/gallery-dl): paste URLs or import a .txt, watch per-item progress, then **Retry all** to pick up new items in updated galleries. Downloads are indexed automatically.
-- Indexing only runs when you press **Rescan**. The app does not watch folders.
+- **Duplicates.** Exact copies and pictures that look the same, side by side. You choose what leaves the library.
+
+**Organizing**
+- **Folders become galleries.** Add one or more folders; every subfolder that holds media is a gallery. The sidebar shows the folder tree, and any subfolder can be left out. Your originals are **never modified**.
+- **Timeline** along date-sorted grids, **albums** that do not depend on folders, **favorites, tags, notes, hide**, for one item or a whole selection.
+- **Remove from library** takes items out of Simillery only. The files stay on your drive, rescans leave them out, and you can restore them.
+- **Moved files and unplugged drives** keep their favorites, tags, notes and albums. **Backup** saves all of those in one small file.
+
+**Viewing**
+- Zoom, full screen and slideshow. Videos your browser can't play are converted to a playable copy while you wait.
+- **Camera RAW** (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2 and others), HEIC and TIFF next to the usual formats.
+- A global **blur-all** toggle (`B`), and an optional **PIN**, with a lock button and automatic locking.
+
+**Downloads** with [gallery-dl](https://github.com/mikf/gallery-dl), and [yt-dlp](https://github.com/yt-dlp/yt-dlp) for video sites: paste URLs or import a .txt, watch per-item progress, pause and resume, then **Retry all** to pick up new items in updated galleries. Downloads are indexed automatically.
+
+Otherwise, indexing only runs when you press **Rescan**. The app does not watch folders.
 
 The design rationale (pages, flows, visual direction) is in [`docs/UX_DESIGN.md`](docs/UX_DESIGN.md).
 
@@ -36,14 +52,18 @@ backend/             Python engine (FastAPI on 127.0.0.1): API + the built UI
     models.py        SigLIP 2 / CLIP via open_clip (PyTorch); InsightFace buffalo_l via onnxruntime
     search.py        one query model: text / similar / face + SQL filters + sort
     clusters.py      MiniBatchKMeans over embeddings, live-filtered views, map layout
-    downloads.py     gallery-dl queue
+    people.py        groups faces into people
+    duplicates.py    exact and look-alike copies
+    shelf.py         removed and missing items: keeps their marks; backup
+    playable.py      converts videos that browsers cannot play
+    downloads.py     gallery-dl / yt-dlp queue
     db.py            SQLite (WAL) + FTS5 full-text index
     vectors.py       Qdrant in Docker (default, auto-started) or embedded mode
 docs/UX_DESIGN.md    UX/UI design
 ```
 
 - **Images** are embedded from a downscaled thumbnail. A **video** gets one embedding from a 2×2 composite of four sampled frames, so a single inference covers it. Faces are read from two middle frames.
-- **Storage:** SQLite holds metadata, tags, notes, favorites and faces. Qdrant holds the vectors and by default runs in Docker: the engine starts a `simillery-qdrant` container itself. **Everything the app generates lives in `data/` inside this repo** (git-ignored): `library.db`, `thumbs/`, `faces/`, `models/` (SigLIP 2 and face weights), `qdrant-server/` (the container's storage), `qdrant/` (embedded mode), `downloads/` (gallery-dl), `settings.json` and `browser-token`. Override the folder with `SG_DATA_DIR`; the downloads folder can also be changed in Settings. Deleting `data/` resets the app (your originals are never touched).
+- **Storage:** SQLite holds metadata, tags, notes, favorites and faces. Qdrant holds the vectors and by default runs in Docker: the engine starts a `simillery-qdrant` container itself. **Everything the app generates lives in `data/` inside this repo** (git-ignored): `library.db`, `thumbs/`, `faces/`, `models/` (SigLIP 2 and face weights), `playable/` (converted videos, at most 10 GB), `removed/` (thumbnails of removed items), `qdrant-server/` (the container's storage), `qdrant/` (embedded mode), `downloads/` (gallery-dl), `settings.json` and `browser-token`. Override the folder with `SG_DATA_DIR`; the downloads folder can also be changed in Settings. Deleting `data/` resets the app (your originals are never touched).
 - **Security:** the engine only listens on 127.0.0.1. The link the engine opens contains a secret token. Your browser swaps it for a `SameSite=Strict` cookie, and the API refuses requests without it, so other web pages and local programs can't read your library. The token is stored in the data folder (`browser-token`); delete that file to revoke old links. When a PIN is set, the API stays locked until you unlock it.
 
 ## Performance
@@ -89,14 +109,25 @@ The synthetic library has made-up vectors and file names, so this measures speed
 
 ## Setup
 
-**Quick way (macOS/Linux):** with uv, Node (or fnm) and Docker Desktop installed, run this once from the repo folder:
+**Quick way:** with uv, Node (or fnm) and Docker Desktop installed, run the setup once from the repo folder.
+
+macOS and Linux:
 
 ```bash
 ./setup.sh   # Python + UI libraries, UI build, Qdrant image and container, data folder, AI models (~2 GB)
 ./run.sh     # start Simillery (rebuilds the UI first)
 ```
 
-Both scripts are safe to run again, and they always use the project's own `backend/.venv`, even if your shell points uv at a shared environment (`UV_PROJECT_ENVIRONMENT`). Or step by step:
+Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup.ps1
+powershell -ExecutionPolicy Bypass -File run.ps1
+```
+
+**After that, start it with a double-click:** `Simillery.command` on macOS, `Simillery.cmd` on Windows, or Simillery in the applications menu on Linux (the setup adds it). Closing the window that opens stops the app. The Windows scripts have not been tried on a real Windows computer yet.
+
+The scripts are safe to run again, and they always use the project's own `backend/.venv`, even if your shell points uv at a shared environment (`UV_PROJECT_ENVIRONMENT`). Or step by step:
 
 The Python side uses [uv](https://docs.astral.sh/uv/). Install it once with `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS/Linux) or `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows).
 
@@ -106,10 +137,12 @@ cd backend
 uv sync
 ```
 
-> **NVIDIA GPU on Windows/Linux:** uncomment the `[tool.uv.sources]` block at the end of `backend/pyproject.toml`
-> (set the CUDA index for your driver, see https://pytorch.org/get-started/locally/), then run `uv lock && uv sync`.
-> For GPU face detection, also replace `onnxruntime` with `onnxruntime-gpu` in the dependencies.
-> On macOS the default `torch` wheel already supports Apple Silicon GPUs.
+> **NVIDIA GPU on Windows/Linux:** nothing to edit. `uv sync` picks the packages for your system, and on Windows and Linux those
+> run both the image model and the face models on CUDA 13. You need an NVIDIA driver that supports CUDA 13 (580 or newer), but not
+> the CUDA toolkit. Without a supported card everything runs on the CPU, though the CUDA packages (several GB) are still downloaded.
+> After indexing, **Settings → Hardware** shows what the faces run on. This has not been tested on NVIDIA hardware yet.
+>
+> **macOS:** the image model uses the Apple Silicon GPU; the face models run on the CPU.
 
 ```bash
 # 2. Build the UI once (and again after pulling UI changes)
@@ -125,7 +158,7 @@ cd backend
 uv run simillery
 ```
 
-This starts the engine and opens Simillery in your browser at http://127.0.0.1:47821. Keep the terminal open while you use it; press Ctrl+C to stop it. On first start, add a folder and press **Start indexing**. The first indexing run also downloads the models.
+This starts the engine and opens Simillery in your browser at http://127.0.0.1:47821. Keep the terminal open while you use it; press Ctrl+C to stop it. Starting it a second time opens the one that is running. On first start, add a folder and press **Start indexing**. The first indexing run also downloads the models.
 
 Options: `--port 8080`, `--no-browser` (just print the link), `--data-dir /some/folder`.
 
@@ -149,9 +182,11 @@ Then open http://localhost:1420/api/auth/login?token=TOKEN, using the token from
 | `←` `→` `Esc` | Viewer: previous, next, close |
 | `F` / `I` | Viewer: face boxes / info panel |
 | `S` / `L` | Viewer: find similar / favorite |
-| `Shift`-click, `Cmd/Ctrl+A` | Select several, then Favorite, Tag or Hide them together |
+| `+` `-` `0` | Viewer: zoom in, zoom out, fit (or scroll, pinch, double-click) |
+| `Shift+F` / `Space` | Viewer: full screen / slideshow |
+| `Shift`-click, `Cmd/Ctrl+A` | Select several, then Favorite, Tag, Hide, add to an album or remove them together |
 
-- **Rescan** (sidebar or Settings) picks up new, changed and deleted files. Deleted files are removed from the index only.
+- **Rescan** (sidebar or Settings) picks up new, changed and deleted files. Files that moved keep their marks. Deleted files leave the index, and get their marks back if they return.
 - **Clusters → Build clusters** after indexing. Rebuild after big changes. Granularity (Coarse / Normal / Fine) controls how many groups you get.
 - **Settings → AI model**: SigLIP 2 Base (default), SigLIP 2 SO400M (best quality, needs a strong GPU) or CLIP ViT-B/32 (fastest, good on CPU). Changing the model re-embeds the library on the next rescan.
 
@@ -162,9 +197,10 @@ Then open http://localhost:1420/api/auth/login?token=TOKEN, using the token from
   ```bash
   docker run -d --name simillery-qdrant --restart unless-stopped -e QDRANT__TELEMETRY_DISABLED=true -p 127.0.0.1:6333:6333 -v "<repo>/data/qdrant-server:/qdrant/storage" qdrant/qdrant
   ```
-  on startup, or `docker start` if the container already exists. A container that stores its data anywhere else (for example the `simillery-qdrant` Docker volume used by earlier versions) is replaced; the old volume is left in place and can be removed with `docker volume rm simillery-qdrant`. If Docker isn't running, the app shows a banner with a **Start Qdrant** button. Browsing keeps working in the meantime.
+  on startup, or `docker start` if the container already exists. If that container is stopped and stores its data anywhere else (for example the `simillery-qdrant` Docker volume used by earlier versions), it is replaced; the old volume is left in place and can be removed with `docker volume rm simillery-qdrant`. If Docker isn't running, the app shows a banner with a **Start Qdrant** button. Browsing keeps working in the meantime. A container that is already running is never replaced; **Settings → Vector database** shows where it stores the vectors.
+- **Hard disks:** Qdrant loads the vectors when it starts. From a hard disk that takes about a minute for 200,000 items, and the app waits for it. An SSD is much faster.
   To skip Docker, clear the URL in **Settings → Vector database**. That switches to an embedded store with brute-force search, which suits a few hundred thousand items. Restart the app and rescan afterwards.
-- Known limits, marked `shortcut:` in the code: offset paging slows down on very deep pages; clustering keeps all vectors in RAM (about 3 GB per million at 768 dimensions); a rescan keeps the folder's path map in memory.
+- Known limits, marked `shortcut:` in the code: offset paging slows down on very deep pages; clustering keeps all vectors in RAM (about 3 GB per million at 768 dimensions); a rescan keeps the folder's path map in memory. A photo saved as RAW and JPEG shows up twice.
 
 ## Benchmarks
 
@@ -190,8 +226,9 @@ The tests use small stand-in models (`SG_FAKE_MODELS=1`) and the embedded vector
 
 - **"Vector database offline"**: start Docker Desktop, then press **Start Qdrant** in the banner.
 - **The browser can't connect**: the engine has stopped. The terminal where you ran `uv run simillery` shows the error.
-- **Some videos don't play in the viewer**: your browser decides which codecs it can play (MKV, AVI and WMV often fail). They are still indexed and searchable. Use **Show in folder** to open them.
-- **HEIC/TIFF** are converted to a JPEG preview on the fly.
+- **A video doesn't play, or has no sound**: press **Convert** in the viewer. The original is not changed.
+- **Some files are not indexed**: **Settings → Library folders** lists them with the reason, and can try them again.
+- **YouTube links fail**: yt-dlp needs a JavaScript program for them. Node 22, which builds the UI, is enough; [Deno](https://deno.com) works too.
 - **Downloads fail** for sites that need a login: account and cookie management are intentionally not included.
 
 ## License
@@ -203,5 +240,8 @@ Simillery's own code is released under the [MIT License](LICENSE). The models an
 | **InsightFace `buffalo_l` face models** | **Non-commercial research use only.** Replace them before any commercial use. |
 | SigLIP 2 weights | Apache 2.0 |
 | gallery-dl (runs as a separate process) | GPL-2.0 |
+| yt-dlp (used by gallery-dl) | Unlicense |
+| ffmpeg (from imageio-ffmpeg, a separate process) | GPL |
+| LibRaw (via rawpy) | LGPL-2.1 or CDDL-1.0 |
 
-You are responsible for having the right to download and keep whatever you fetch with gallery-dl.
+You are responsible for having the right to download and keep whatever you download.

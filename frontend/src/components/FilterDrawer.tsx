@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, Filters, Root } from "../api";
-import { useApp } from "../store";
+import { api, Filters, Gallery, Root } from "../api";
+import { SCORE_KINDS, useApp } from "../store";
 
 const toDate = (t?: number) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : "");
 const fromDate = (s: string, endOfDay = false) => (s ? new Date(s + (endOfDay ? "T23:59:59" : "T00:00:00")).getTime() / 1000 : undefined);
@@ -15,6 +15,8 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
   const [cameras, setCameras] = useState<{ name: string; count: number }[]>([]);
   const [roots, setRoots] = useState<Root[]>([]);
   const [tagFilter, setTagFilter] = useState("");
+  const [cameraFilter, setCameraFilter] = useState("");
+  const [scores, setScores] = useState(() => Object.fromEntries(SCORE_KINDS.map(([k]) => [k, String(app.minScore(k) ?? "")])));
 
   useEffect(() => {
     api.tags().then(setTags);
@@ -34,6 +36,7 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
   };
   const apply = () => {
     app.setFilters(f);
+    app.setMinScores(Object.fromEntries(SCORE_KINDS.map(([k]) => [k, scores[k].trim() === "" ? null : Math.max(-1, Math.min(1, Number(scores[k])))])));
     onClose();
   };
 
@@ -63,9 +66,43 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
             <label className="check">
               <input type="checkbox" checked={!!f.favorite} onChange={(e) => set("favorite", e.target.checked || undefined)} /> Favorites only
             </label>
-            <label className="check">
-              <input type="checkbox" checked={!!f.hidden} onChange={(e) => set("hidden", e.target.checked || undefined)} /> Show hidden items
-            </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Hidden items</legend>
+            <div className="seg wide">
+              {(
+                [
+                  [undefined, "Not shown"],
+                  [true, "Shown too"],
+                  ["only", "Only hidden"],
+                ] as const
+              ).map(([v, l]) => (
+                <button key={l} className={f.hidden === v ? "on" : ""} aria-pressed={f.hidden === v} onClick={() => set("hidden", v)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Minimum similarity</legend>
+            {SCORE_KINDS.map(([k, label]) => (
+              <label className="row-label" key={k}>
+                {label}
+                <input
+                  type="number"
+                  className="input num"
+                  min={-1}
+                  max={1}
+                  step={0.01}
+                  placeholder="off"
+                  value={scores[k]}
+                  onChange={(e) => setScores({ ...scores, [k]: e.target.value })}
+                />
+              </label>
+            ))}
+            <p className="muted small">Hides weaker matches until you clear the search. Empty shows everything. The defaults are in Settings.</p>
           </fieldset>
 
           <fieldset>
@@ -135,8 +172,9 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
           {cameras.length > 0 && (
             <fieldset>
               <legend>Camera</legend>
+              {cameras.length > 12 && <input className="input" placeholder="Find a camera" aria-label="Find a camera" value={cameraFilter} onChange={(e) => setCameraFilter(e.target.value)} />}
               <div className="pick-list">
-                {cameras.slice(0, 40).map((c) => (
+                {cameras.filter((c) => c.name.toLowerCase().includes(cameraFilter.toLowerCase())).map((c) => (
                   <button key={c.name} className={`chip toggle${f.camera?.includes(c.name) ? " on" : ""}`} onClick={() => toggleIn("camera", c.name)}>
                     {c.name} <span className="muted">{c.count}</span>
                   </button>
@@ -145,13 +183,16 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
             </fieldset>
           )}
 
+          <GalleryPick value={f.gallery_id} onChange={(id) => set("gallery_id", id)} />
+
           <fieldset>
             <legend>Location on disk</legend>
             {roots.length > 1 && (
-              <select className="input" value={f.root_id ?? ""} onChange={(e) => set("root_id", num(e.target.value))} aria-label="Folder">
+              <select className="input" value={f.folder ?? ""} onChange={(e) => set("folder", e.target.value || undefined)} aria-label="Folder">
                 <option value="">All folders</option>
+                {f.folder && !roots.some((r) => r.path === f.folder) && <option value={f.folder}>{f.folder}</option>}
                 {roots.map((r) => (
-                  <option key={r.id} value={r.id}>
+                  <option key={r.id} value={r.path}>
                     {r.path}
                   </option>
                 ))}
@@ -161,7 +202,10 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
           </fieldset>
         </div>
         <footer>
-          <button className="btn" onClick={() => setF({})}>
+          <button className="btn" onClick={() => {
+              setF({});
+              setScores(Object.fromEntries(SCORE_KINDS.map(([k]) => [k, String(app.settings[`min_score_${k}`] ?? "")])));
+            }}>
             Reset
           </button>
           <button className="btn primary" onClick={apply}>
@@ -170,5 +214,61 @@ export function FilterDrawer({ onClose }: { onClose: () => void }) {
         </footer>
       </aside>
     </div>
+  );
+}
+
+/** Pick one gallery by typing part of its name (there can be thousands). */
+function GalleryPick({ value, onChange }: { value?: number; onChange: (id?: number) => void }) {
+  const [text, setText] = useState("");
+  const [found, setFound] = useState<Gallery[]>([]);
+  const [chosen, setChosen] = useState<Gallery | null>(null);
+  useEffect(() => {
+    if (!value) return setChosen(null);
+    let alive = true;
+    api.gallery(value).then((g) => alive && setChosen(g), () => alive && setChosen(null));
+    return () => {
+      alive = false;
+    };
+  }, [value]);
+  useEffect(() => {
+    if (!text.trim()) return setFound([]);
+    const ctrl = new AbortController();
+    const t = setTimeout(() => api.galleries({ q: text.trim(), limit: 20 }, ctrl.signal).then((r) => setFound(r.items), () => {}), 200);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [text]);
+  return (
+    <fieldset>
+      <legend>Gallery</legend>
+      {value ? (
+        <span className="chip">
+          {chosen?.name ?? "…"}
+          <button type="button" aria-label="Any gallery" onClick={() => onChange(undefined)}>
+            <X size={12} />
+          </button>
+        </span>
+      ) : (
+        <>
+          <input className="input" placeholder="Find a gallery" aria-label="Find a gallery" value={text} onChange={(e) => setText(e.target.value)} />
+          <div className="pick-list">
+            {found.map((g) => (
+              <button
+                key={g.id}
+                className="chip toggle"
+                title={g.path}
+                onClick={() => {
+                  onChange(g.id);
+                  setText("");
+                }}
+              >
+                {g.name} <span className="muted">{g.count}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </fieldset>
   );
 }

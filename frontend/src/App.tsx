@@ -1,15 +1,22 @@
 import { Cpu, Database, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, Hardware, initApi, onLocked } from "./api";
+import { Toasts } from "./components/Dialogs";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Viewer } from "./components/Viewer";
 import { ClustersPage } from "./pages/ClustersPage";
 import { DownloadsPage } from "./pages/DownloadsPage";
+import { DuplicatesPage } from "./pages/DuplicatesPage";
 import { GalleriesPage } from "./pages/GalleriesPage";
 import { LockScreen, Onboarding } from "./pages/LockAndOnboarding";
-import { ClusterPage, FavoritesPage, GalleryPage, LibraryPage } from "./pages/MediaPages";
+import { AlbumsPage } from "./pages/AlbumsPage";
+import { AlbumPage, ClusterPage, FavoritesPage, GalleryPage, LibraryPage, PersonPage } from "./pages/MediaPages";
+import { PeoplePage } from "./pages/PeoplePage";
+import { ProblemsPage } from "./pages/ProblemsPage";
+import { RemovedPage } from "./pages/RemovedPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { TagsPage } from "./pages/TagsPage";
 import { AppProvider, useApp, useRoute } from "./store";
 
 type Boot = { state: "starting" } | { state: "error"; message: string } | { state: "locked" } | { state: "ready"; settings: Record<string, any> };
@@ -69,6 +76,7 @@ function Shell() {
         {noFolders && route.page === "library" ? <Onboarding /> : <Page />}
       </main>
       {app.viewer && <Viewer />}
+      <Toasts />
     </div>
   );
 }
@@ -86,6 +94,22 @@ function Page() {
       return <ClustersPage />;
     case "cluster":
       return <ClusterPage id={r.id} />;
+    case "people":
+      return <PeoplePage />;
+    case "person":
+      return <PersonPage key={r.id} id={r.id} />;
+    case "albums":
+      return <AlbumsPage />;
+    case "album":
+      return <AlbumPage key={r.id} id={r.id} />;
+    case "tags":
+      return <TagsPage />;
+    case "duplicates":
+      return <DuplicatesPage />;
+    case "removed":
+      return <RemovedPage />;
+    case "problems":
+      return <ProblemsPage />;
     case "downloads":
       return <DownloadsPage />;
     case "settings":

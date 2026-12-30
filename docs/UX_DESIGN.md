@@ -221,3 +221,101 @@ start); About (data folder location, read-only promise).
 
 Person naming, map/GPS, editing or deleting originals, folder watching,
 login/cookie management for downloads, light theme, multi-user.
+
+## 8. Phase 1 additions: a safe library
+
+**Rule:** nothing the user made (favorites, tags, notes, hidden) disappears because a file did.
+
+- **Drive not connected.** A folder that is missing, or empty although the index has items in it, is skipped by a
+  rescan and nothing in it changes. The sidebar shows an unplug icon instead of Rescan; the job list says "… is not
+  connected. Nothing was changed." Its items can still be browsed and searched. In the viewer the thumbnail stands in
+  for the original, with a line saying why. If the folder is somewhere else now (new drive letter, renamed drive),
+  Settings offers **Change location…**, which keeps every entry.
+- **Moved or renamed files** keep their entry, and with it everything the user made and all AI data. There is no UI for
+  it: it just works. When a file is gone for good, its favorites, tags and note are kept aside and come back if the
+  file does.
+- **Remove from library** (selection bar and viewer). A dialog says how many items, that the files stay on the drive,
+  and that rescans will skip them. Afterwards a toast offers **Undo**.
+- **Removed items** (Settings → Library folders → "Removed items (N)"): a grid of what was removed. Select → Restore,
+  or Restore all. Restoring brings back favorites, tags and note, and indexes the file again.
+- **Duplicates** (sidebar, under Clusters). Tabs **Exact copies** | **Look-alikes**. "Find duplicates" runs as a
+  background job. Each group is a row of tiles with dimensions, size and folder. One tile is marked **Keep** (the
+  largest); clicking a tile switches it between Keep and Remove, and at least one always stays. The magnifier compares
+  the group in the viewer. Actions per group: **Remove N from library**, **Not duplicates**. For exact copies only:
+  **Remove all extra copies**. Look-alikes are always reviewed one group at a time. Favorites, tags and notes of the
+  removed copies move to the kept one.
+
+## 9. Phase 2 additions: everyday control
+
+- **Selecting.** `Cmd/Ctrl+A`, or "Select all N" in the selection bar, selects the whole result, loaded or not. A
+  `Shift`-click range may also cross parts that are not loaded.
+- **Selection bar** shows only what can be done: Favorite and/or Unfavorite, Tags…, Hide and/or Unhide, Remove….
+  **Tags…** opens a dialog with the tags already on the selection (with counts, × removes a tag from all of them) and a
+  field to add new ones; nothing changes until Apply.
+- **Hidden items** (filter drawer): Not shown | Shown too | Only hidden. Select → Unhide works there.
+- **Sort direction**: an arrow button next to every sort menu. Not for Relevance and Shuffle, which have none.
+- **Files with problems** (`#/problems`, from the background work popover and Settings → Library folders): name, folder,
+  the reason in plain words, and Try again, Show in folder and Remove from library; Try all again on top.
+- **Backup** (Settings): "Download backup" saves favorites, tags, notes and hidden marks as one JSON file. "Restore
+  from a backup…" adds them back, matching files by place, then by content. It never takes anything away. Marks for
+  files that are not in the library yet wait for them.
+- **Blur** stays as it was after a reload, and the cluster map is blurred in every browser.
+
+## 10. Phase 3 additions: viewer and search
+
+- **Zoom** (images): scroll or pinch zooms at the pointer, double-click switches between fit and actual size, drag
+  moves the picture, `+` `-` `0` on the keyboard, and zoom buttons in the viewer's top bar. Face boxes move along. The
+  next image starts fitted again.
+- **Full screen**: button or `Shift+F`. The info panel closes and comes back on leaving.
+- **Slideshow**: play button or `Space`. Images stay for a few seconds (Settings → Appearance), videos play to the end,
+  and after the last item it starts over. The controls fade when the mouse rests. Any other viewer key still works.
+- **Videos the browser can't play** are converted while a progress bar shows; stepping to another item stops it. The
+  playable copy is kept in the data folder (at most 10 GB, oldest go first), the original is untouched. A "Convert"
+  button covers the cases a browser does not report, such as missing sound.
+- **Search with an image from outside**: the image button in the search field, dropping a file anywhere on the window,
+  or pasting one. The result is an ordinary similarity search with a "Similar to your image" chip. When the image has
+  faces, they stand next to the chip; clicking one searches for that face. The image is not added to the library and
+  is forgotten when the app closes.
+- **More results**: similarity searches start with the best 2,000. At the end of the grid, "Show more" goes on to
+  10,000, 50,000 and 100,000, keeping the place in the list.
+- **Small gaps**: a finished download has an Open button; the filters can pick a gallery; the camera list has a search
+  box and no limit.
+
+New keys in the viewer: `+` `-` `0` zoom, `Shift+F` full screen, `Space` slideshow.
+
+## 11. Phase 4 additions: organizing
+
+- **People**: the faces that turn up most, as round pictures with the number of items, most frequent first. There are no
+  names. "Find people" groups all faces in the background; new faces since then are announced with an Update button. A
+  person opens as an ordinary grid, with a button to search for that face (which also finds weaker matches).
+- **Folder tree**: the folders in the sidebar open into their subfolders with counts. Choosing one shows everything in
+  it, at any depth. It is a filter like the others, so it combines with search.
+- **Timeline**: when a grid is sorted by date, a rail on its right shows the years at their place in the list. Pointing
+  at it names the month, clicking goes there. A marker shows where you are.
+- **Albums**: collections that do not depend on folders; an item can be in several. Add from the selection bar or the
+  viewer. Deleting an album never deletes items. Album membership is kept like tags: it survives moved files, removing
+  and restoring, and is in the backup.
+- **Saved searches**: "Save search" next to the active search chips keeps text, filters and similar-to under a name in
+  the sidebar. Saving under an existing name replaces it.
+- **Tag manager** (Settings → Manage tags): rename and delete. Renaming to a tag that exists merges the two, after asking.
+
+## 12. Phase 5 additions: files and downloads
+
+- **Videos have dates and cameras**: read from the file like for photos, so the date filter, the timeline and the camera
+  filter include them. Videos indexed earlier are filled in on the next rescan, without analysing them again.
+- **Camera RAW** (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2 and others) is indexed like any image, using the preview the
+  camera stored in the file. The viewer shows that preview.
+- **Leaving folders out**: a button next to a subfolder in the sidebar, or Settings → Library folders. Its items leave
+  the library, their favorites, tags, notes and albums are kept and come back when the folder is included again.
+- **Video sites**: links that gallery-dl does not know are tried with yt-dlp.
+- **Pausing downloads**: per item and for all. Going on continues where it stopped; paused items stay paused after a restart.
+
+## 13. Phase 6 additions: the app around it
+
+- **Lock now**: a lock button at the top right, shown when a PIN is set. It locks every open tab.
+- **Lock by itself**: Settings → Security, after 1, 5, 15, 30 or 60 minutes without mouse or keyboard. A playing video
+  or slideshow counts as use. After the computer slept for longer than that, the app is locked when it wakes up.
+- **Starting without a terminal command**: double-click `Simillery.command` (macOS) or `Simillery.cmd` (Windows); on Linux
+  the setup adds Simillery to the applications menu. A window with the engine's messages opens; closing it stops the
+  app. Starting it a second time opens the one that already runs.
+- **Windows setup**: `setup.ps1` does what `setup.sh` does.

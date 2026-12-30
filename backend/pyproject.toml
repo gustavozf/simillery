@@ -2,12 +2,12 @@
 name = "simillery"
 version = "0.1.0"
 description = "Local AI-powered media gallery backend (Simillery)"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "qdrant-client>=1.12",
-    "numpy>=1.26",
+    "numpy>=2.0",
     "pillow>=10.4",
     "pillow-heif>=0.18",
     "opencv-python-headless>=4.9",
@@ -15,9 +15,14 @@ dependencies = [
     "open_clip_torch>=3.0",
     "transformers>=4.45",  # SigLIP 2 tokenizer
     "sentencepiece>=0.2",
-    "onnxruntime>=1.18",
+    "onnxruntime>=1.18; sys_platform == 'darwin'",
+    "onnxruntime-gpu[cuda]>=1.27; sys_platform == 'linux'",  # [cuda] adds libcurand, which PyTorch no longer brings
+    "onnxruntime-gpu>=1.27; sys_platform == 'win32'",  # PyTorch brings and loads the CUDA libraries
     "scikit-learn>=1.4",
     "gallery-dl>=1.27",
+    "yt-dlp[default]>=2026.12",  # video sites
+    "rawpy>=0.24",  # camera RAW
+    "imageio-ffmpeg>=0.6",  # an ffmpeg program for computers that have none (playable copies of videos)
 ]
 
 [dependency-groups]
@@ -37,12 +42,12 @@ include = ["simillery*"]
 testpaths = ["tests"]
 
 # uv: `uv sync` creates backend/.venv; `uv run simillery` starts the app.
-# NVIDIA GPU on Windows/Linux: uncomment to pull CUDA builds of PyTorch
-# (pick the index matching your driver at https://pytorch.org/get-started/locally/), then `uv sync`.
-# [tool.uv.sources]
-# torch = [{ index = "pytorch-cuda", marker = "sys_platform != 'darwin'" }]
-# torchvision = [{ index = "pytorch-cuda", marker = "sys_platform != 'darwin'" }]
-# [[tool.uv.index]]
-# name = "pytorch-cuda"
-# url = "https://download.pytorch.org/whl/cu128"
-# explicit = true
+# PyPI's PyTorch already has CUDA 13 on Linux and Metal on macOS, but is CPU-only on Windows, so Windows uses PyTorch's own index.
+# Keep it on CUDA 13: onnxruntime-gpu from PyPI needs the same major version.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cuda", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

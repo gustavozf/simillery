@@ -6,6 +6,7 @@ Options: --port 47821, --data-dir DIR, --no-browser (just print the link),
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import secrets
@@ -32,6 +33,14 @@ def _browser_token(data_dir: Path) -> str:
     return t
 
 
+def _running(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
+            return json.load(r).get("app") == "simillery"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def setup(data_dir: Path | None) -> None:
     """One-time preparation: data folder and SQLite schema, vector database, AI models. Safe to run again."""
     from .app import App
@@ -45,6 +54,8 @@ def setup(data_dir: Path | None) -> None:
     sg.clip._load()
     print("Downloading / loading the face models (InsightFace buffalo_l)...", flush=True)
     sg.faces._load()
+    if sg.faces.running_on:
+        print(f"Faces run on: {sg.faces.running_on.removesuffix('ExecutionProvider')}", flush=True)
     if sg.vectors.mode == "server":
         print(f"Waiting for Qdrant at {sg.vectors.url} (starting the Docker container if needed)...", flush=True)
         for _ in range(120):  # App() is already starting the container in the background
@@ -56,6 +67,9 @@ def setup(data_dir: Path | None) -> None:
     sg.vectors.ensure(MEDIA, sg.clip.dim)
     sg.vectors.ensure(FACES, 512)
     print(f"Vector database ready ({sg.vectors.mode}).", flush=True)
+    sg.playable.close()
+    if sg.downloads:
+        sg.downloads.close()
     sg.vectors.close()
 
 
@@ -72,6 +86,15 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if a.setup:
         return setup(a.data_dir)
+
+    if _running(a.port):  # started twice: show the one that runs
+        from .config import Paths
+
+        login = f"http://127.0.0.1:{a.port}/api/auth/login?token={_browser_token(Paths(a.data_dir).data)}"
+        print(f"Simillery is already running. Open: {login}", flush=True)
+        if not a.no_browser:
+            webbrowser.open(login)
+        return
 
     from .app import App
     from .server import create_app, static_dir

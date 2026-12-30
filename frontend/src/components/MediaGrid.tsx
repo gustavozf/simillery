@@ -1,11 +1,15 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { CheckCircle2, Circle, EyeOff, Heart, Play, Sparkles, Tag, X } from "lucide-react";
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { api, MediaItem, previewUrl, Query, thumbUrl } from "../api";
-import { fmtCount, fmtDuration, go, useApp } from "../store";
+import { ArrowDownNarrowWide, ArrowUpNarrowWide, BookImage, BookX, CheckCircle2, Circle, Eye, EyeOff, Heart, HeartOff, LibraryBig, Play, Sparkles, Tag, X } from "lucide-react";
+import { ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, MediaItem, previewUrl, Query, Selection, thumbUrl } from "../api";
+import { fmtCount, fmtDuration, go, scoreKind, useApp } from "../store";
+import { addToAlbum, removeFromLibrary, toast } from "./Dialogs";
+import { editTags } from "./TagDialog";
+import { Timeline } from "./Timeline";
 import { useMediaList } from "../useMediaList";
 
 const GAP = 6;
+const MORE = [10_000, 50_000, 100_000];
 
 type Props = {
   title: ReactNode;
@@ -19,34 +23,49 @@ export function MediaGrid({ title, subtitle, query, empty, actions }: Props) {
   const app = useApp();
   const [sort, setSort] = useState<string>("relevance");
   const [size, setSize] = useState<number>(app.settings.thumb_size ?? 180);
-  const vectorQuery = !!((query.text?.trim() && query.mode !== "exact") || query.similar?.length || query.face);
+  const [reverse, setReverse] = useState(false);
+  const [seed, setSeed] = useState(0);
+  const kind = scoreKind(query);
+  const vectorQuery = kind !== null;
   const effectiveSort = vectorQuery ? sort : sort === "relevance" ? "taken" : sort;
-  // similarity cut-off, remembered per kind of search because text, image and face scores use different scales
-  const scoreKind = query.face ? "face" : query.text?.trim() && query.mode !== "exact" ? "text" : "image";
-  const [minScore, setMinScore] = useMinScore(scoreKind, app.settings[`min_score_${scoreKind}`] ?? null);
+  const directed = !["relevance", "random"].includes(effectiveSort);
+  const ascending = (effectiveSort === "name") !== (directed && reverse);
+  const minScore = kind && app.minScore(kind);
+  const setMinScore = (v: number | null) => kind && app.setMinScores({ [kind]: v });
+  // a similarity search ranks the best 2,000 until more are asked for; another search starts there again
+  const baseKey = JSON.stringify(query);
+  const [more, setMore] = useState({ key: "", top: 0 });
+  const topK = more.key === baseKey ? more.top : 0;
+  const nextTop = MORE.find((n) => n > topK);
   const [draft, setDraft] = useState<number | null>(null);
   useEffect(() => {
     if (draft === null) return;
-    const t = setTimeout(() => setMinScore(draft), 250);
+    const t = setTimeout(() => {
+      setMinScore(draft);
+      setDraft(null);
+    }, 250);
     return () => clearTimeout(t);
-  }, [draft, setMinScore]);
+  }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
   const fullQuery = useMemo(
     () => ({
       ...query,
       sort: effectiveSort,
-      order: effectiveSort === "name" ? ("asc" as const) : ("desc" as const),
-      ...(vectorQuery && minScore !== null ? { min_score: minScore } : {}),
+      order: ascending ? ("asc" as const) : ("desc" as const),
+      ...(effectiveSort === "random" ? { seed } : {}),
+      ...(minScore !== null ? { min_score: minScore } : {}),
+      ...(topK ? { top_k: topK } : {}),
     }),
-    [query, effectiveSort, vectorQuery, minScore],
+    [query, effectiveSort, ascending, seed, minScore, topK],
   );
-  const list = useMediaList(fullQuery, app.dataVersion);
+  const list = useMediaList(fullQuery, app.dataVersion, !!app.status?.busy);
   const range = list.scoreRange;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    setWidth(el.clientWidth - 32);
     const ro = new ResizeObserver(() => setWidth(el.clientWidth - 32));
     ro.observe(el);
     return () => ro.disconnect();
@@ -68,42 +87,57 @@ export function MediaGrid({ title, subtitle, query, empty, actions }: Props) {
     if (!vItems.length) return;
     list.ensureRange(vItems[0].index * cols, (vItems[vItems.length - 1].index + 1) * cols - 1);
   }, [vItems, cols, list]);
+  // a new list starts at the top; one seen before continues where it was left
+  const placed = useRef("");
+  const carry = useRef<number | null>(null); // place to keep when "Show more" makes the list longer
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: 0 });
-  }, [JSON.stringify(fullQuery)]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (placed.current === list.queryKey || !rows || width !== scrollRef.current!.clientWidth - 32) return; // width not measured yet
+    virt.scrollToIndex(Math.floor((carry.current ?? list.entry.first) / cols), { align: "start" });
+    carry.current = null;
+    placed.current = list.queryKey;
+  }, [list.queryKey, rows, width]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onScroll = () => {
+    if (placed.current === list.queryKey) list.entry.first = Math.round(scrollRef.current!.scrollTop / (cell + GAP)) * cols;
+  };
 
   // ---------------------------------------------------------------- selection
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const lastIndex = useRef<number | null>(null);
-  useEffect(() => setSelected(new Set()), [JSON.stringify(fullQuery)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shownKey = JSON.stringify({ ...fullQuery, top_k: undefined });
+  useEffect(() => setSelected(new Set()), [shownKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const add = (ids: number[]) => setSelected((prev) => new Set([...prev, ...ids]));
+  const current = useRef(list.queryKey);
+  current.current = list.queryKey;
+  /** Ids from the whole result, loaded or not; dropped when another list is shown by then. */
+  const addFromAll = (from = 0, to = Infinity) => {
+    const key = list.queryKey;
+    list.allIds().then(
+      (ids) => key === current.current && add(ids.slice(from, to)),
+      (e) => toast(`Couldn't select: ${e.message}`),
+    );
+  };
   const toggleSelect = (i: number, id: number, shift: boolean) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (shift && lastIndex.current !== null) {
-        const [a, b] = [Math.min(lastIndex.current, i), Math.max(lastIndex.current, i)];
-        for (let k = a; k <= b; k++) {
-          const it = list.get(k);
-          if (it) next.add(it.id);
-        }
-      } else if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    if (shift && lastIndex.current !== null) {
+      const [a, b] = [Math.min(lastIndex.current, i), Math.max(lastIndex.current, i)];
+      const range = Array.from({ length: b - a + 1 }, (_, k) => list.get(a + k)?.id);
+      if (range.every((x) => x !== undefined)) add(range as number[]);
+      else addFromAll(a, b + 1);
+    } else
+      setSelected((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      });
     lastIndex.current = i;
   };
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || app.viewer) return;
+      if ((t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range") || t.tagName === "TEXTAREA" || app.viewer || document.querySelector(".dialog")) return;
       if (e.key === "Escape") setSelected(new Set());
       if ((e.metaKey || e.ctrlKey) && e.key === "a") {
         e.preventDefault();
-        const all = new Set<number>();
-        for (let k = 0; k < total; k++) {
-          const it = list.get(k);
-          if (it) all.add(it.id);
-        }
-        setSelected(all);
+        addFromAll();
       }
     };
     window.addEventListener("keydown", on);
@@ -164,7 +198,11 @@ export function MediaGrid({ title, subtitle, query, empty, actions }: Props) {
             </label>
           )}
           <label className="select-wrap" title="Sort">
-            <select value={vectorQuery ? sort : effectiveSort} onChange={(e) => setSort(e.target.value)} aria-label="Sort by">
+            <select value={vectorQuery ? sort : effectiveSort} onChange={(e) => {
+                setSort(e.target.value);
+                setReverse(false);
+                if (e.target.value === "random") setSeed(Math.floor(Math.random() * 2 ** 31));
+              }} aria-label="Sort by">
               {vectorQuery && <option value="relevance">Relevance</option>}
               <option value="taken">Date taken</option>
               <option value="added">Date added</option>
@@ -173,6 +211,7 @@ export function MediaGrid({ title, subtitle, query, empty, actions }: Props) {
               <option value="random">Shuffle</option>
             </select>
           </label>
+          {directed && <SortDirection ascending={ascending} onClick={() => setReverse(!reverse)} />}
           <input
             type="range"
             min={100}
@@ -187,7 +226,8 @@ export function MediaGrid({ title, subtitle, query, empty, actions }: Props) {
         </div>
       </header>
 
-      <div className="grid-scroll" ref={scrollRef}>
+      <div className="grid-wrap">
+      <div className="grid-scroll" ref={scrollRef} onScroll={onScroll}>
         {list.error && <div className="empty">Couldn't load: {list.error}</div>}
         {list.total === 0 && !list.error && <div className="empty">{empty}</div>}
         <div style={{ height: virt.getTotalSize(), position: "relative" }}>
@@ -215,18 +255,29 @@ export function MediaGrid({ title, subtitle, query, empty, actions }: Props) {
             </div>
           ))}
         </div>
+        {list.capped && !!total && nextTop && (
+          <div className="more">
+            <span className="muted">These are the closest matches, not all of them.</span>
+            <button
+              className="btn"
+              onClick={() => {
+                carry.current = list.entry.first;
+                setMore({ key: baseKey, top: nextTop });
+              }}
+            >
+              Show more
+            </button>
+          </div>
+        )}
+      </div>
+      {effectiveSort === "taken" && virt.getTotalSize() > (scrollRef.current?.clientHeight ?? 0) && (
+        <Timeline query={fullQuery} version={app.dataVersion} at={Math.round((virt.scrollOffset ?? 0) / (cell + GAP)) * cols} onJump={(i) => (scrollRef.current!.scrollTop = Math.floor(i / cols) * (cell + GAP))} />
+      )}
       </div>
 
-      {selected.size > 0 && <SelectionBar ids={[...selected]} onDone={() => { setSelected(new Set()); app.bumpData(); }} />}
+      {selected.size > 0 && <SelectionBar ids={selected} total={total} albumId={query.filters?.album_id} onAll={() => addFromAll()} onDone={() => setSelected(new Set())} onChange={app.bumpData} />}
     </section>
   );
-}
-
-/** The cut-off starts at the default from Settings; the slider overrides it until the kind of search changes. */
-function useMinScore(kind: string, fallback: number | null): [number | null, (v: number | null) => void] {
-  const [value, setValue] = useState<number | null>(fallback);
-  useEffect(() => setValue(fallback), [kind, fallback]);
-  return [value, setValue];
 }
 
 function Tile(p: {
@@ -311,39 +362,88 @@ function Tile(p: {
   );
 }
 
-function SelectionBar({ ids, onDone }: { ids: number[]; onDone: () => void }) {
-  const [tagging, setTagging] = useState(false);
-  const [tag, setTag] = useState("");
-  const run = async (p: Parameters<typeof api.bulk>[0]) => {
-    await api.bulk(p);
-    onDone();
+export function SortDirection({ ascending, onClick }: { ascending: boolean; onClick: () => void }) {
+  const label = ascending ? "Ascending. Click for descending" : "Descending. Click for ascending";
+  return (
+    <button className="icon-btn" onClick={onClick} aria-label={`Sort order: ${label}`} title={label}>
+      {ascending ? <ArrowUpNarrowWide size={16} /> : <ArrowDownNarrowWide size={16} />}
+    </button>
+  );
+}
+
+function SelectionBar({ ids, total, albumId, onAll, onDone, onChange }: { ids: Set<number>; total: number; albumId?: number; onAll: () => void; onDone: () => void; onChange: () => void }) {
+  const app = useApp();
+  const [has, setHas] = useState<Selection | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const t = setTimeout(() => api.selection([...ids]).then((s) => alive && setHas(s)).catch(() => {}), 80);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [ids]);
+  const run = async (p: Omit<Parameters<typeof api.bulk>[0], "ids">) => {
+    setBusy(true);
+    try {
+      await api.bulk({ ids: [...ids], ...p });
+      onDone();
+      onChange();
+    } catch (e: any) {
+      toast(e.message);
+    }
+    setBusy(false);
+  };
+  const tags = async () => {
+    const p = await editTags([...ids]);
+    if (p) run(p);
   };
   return (
     <div className="selection-bar" role="toolbar" aria-label="Selection actions">
-      <strong>{fmtCount(ids.length)} selected</strong>
-      <button className="btn" onClick={() => run({ ids, favorite: true })}>
-        <Heart size={15} /> Favorite
-      </button>
-      {tagging ? (
-        <form
-          className="inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (tag.trim()) run({ ids, add_tags: [tag.trim()] });
-          }}
-        >
-          <input autoFocus className="input" placeholder="Tag name" value={tag} onChange={(e) => setTag(e.target.value)} />
-          <button className="btn primary" type="submit">
-            Add tag
-          </button>
-        </form>
-      ) : (
-        <button className="btn" onClick={() => setTagging(true)}>
-          <Tag size={15} /> Tag…
+      <strong>{fmtCount(ids.size)} selected</strong>
+      {ids.size < total && (
+        <button className="link" onClick={onAll}>
+          Select all {fmtCount(total)}
         </button>
       )}
-      <button className="btn" onClick={() => run({ ids, hidden: true })}>
-        <EyeOff size={15} /> Hide
+      {(!has || has.favorite < ids.size) && (
+        <button className="btn" disabled={busy} onClick={() => run({ favorite: true })}>
+          <Heart size={15} /> Favorite
+        </button>
+      )}
+      {!!has?.favorite && (
+        <button className="btn" disabled={busy} onClick={() => run({ favorite: false })}>
+          <HeartOff size={15} /> Unfavorite
+        </button>
+      )}
+      <button className="btn" disabled={busy} onClick={tags}>
+        <Tag size={15} /> Tags…
+      </button>
+      <button className="btn" disabled={busy} onClick={() => addToAlbum([...ids]).then((ok) => ok && (onDone(), onChange()))}>
+        <BookImage size={15} /> Album…
+      </button>
+      {albumId !== undefined && (
+        <button
+          className="btn"
+          disabled={busy}
+          title="The items stay in the library"
+          onClick={() => api.takeOutOfAlbum(albumId, [...ids]).then(() => (onDone(), onChange()), (e) => toast(e.message))}
+        >
+          <BookX size={15} /> Take out
+        </button>
+      )}
+      {(!has || has.hidden < ids.size) && (
+        <button className="btn" disabled={busy} onClick={() => run({ hidden: true })}>
+          <EyeOff size={15} /> Hide
+        </button>
+      )}
+      {!!has?.hidden && (
+        <button className="btn" disabled={busy} onClick={() => run({ hidden: false })}>
+          <Eye size={15} /> Unhide
+        </button>
+      )}
+      <button className="btn" disabled={busy} onClick={() => removeFromLibrary([...ids], app.bumpData).then((ok) => ok && onDone())} title="Take out of the library. The files stay on the drive.">
+        <LibraryBig size={15} /> Remove…
       </button>
       <button className="icon-btn" aria-label="Clear selection" title="Clear selection (Esc)" onClick={onDone}>
         <X size={16} />

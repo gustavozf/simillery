@@ -109,7 +109,7 @@ class Clusters:
         if text and q.get("mode") == "exact" and (match := fts_query(text)):
             where += " AND m.id IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)"
             args.append(match)
-        ranked = app.searcher.ranked_ids(q, where, args) if (text and q.get("mode", "semantic") == "semantic") or q.get("similar") or q.get("face") else None
+        ranked = app.searcher.ranked_ids(q, where, args) if (text and q.get("mode", "semantic") == "semantic") or q.get("similar") or q.get("face") or q.get("probe") else None
         conn = db.conn()
         cand_sql = ""
         if ranked is not None:
@@ -120,6 +120,7 @@ class Clusters:
         unfiltered = where.strip() == "m.hidden = 0" and not cand_sql
         max_dist = 1.0 - float(app.settings.get("cluster_min_similarity") or 0.0)
         min_size = max(1, int(app.settings.get("cluster_min_size") or 1))
+        seen = "1" if f.get("hidden") else "m2.hidden = 0"
         rows = db.q(
             f"""SELECT cluster_id, media_id, cnt FROM (
                     SELECT cm.cluster_id, cm.media_id,
@@ -129,7 +130,7 @@ class Clusters:
                     WHERE {where}{cand_sql} AND cm.dist <= ? AND cm.cluster_id IN (
                         -- size counts the whole cluster (after the similarity cut), not just the items matching a search
                         SELECT c2.cluster_id FROM cluster_members c2 JOIN media m2 ON m2.id = c2.media_id
-                        WHERE m2.hidden = 0 AND c2.dist <= ? GROUP BY c2.cluster_id HAVING count(*) >= ?))
+                        WHERE {seen} AND c2.dist <= ? GROUP BY c2.cluster_id HAVING count(*) >= ?))
                 WHERE rn <= 12""",
             args + [max_dist, max_dist, min_size],
         )

@@ -1,6 +1,8 @@
 """Vector store: a Qdrant server (Docker, auto-started) by default, or embedded in a local folder."""
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import os
 import shutil
@@ -43,7 +45,9 @@ class Vectors:
         self.starting = False
         # shortcut: embedded mode is brute-force search; the default Qdrant server (Docker) uses HNSW and scales to millions.
         self.client = QdrantClient(url=url, timeout=60, check_compatibility=False) if url else QdrantClient(path=str(path))
-        self.lock = threading.Lock()  # embedded client is not thread-safe
+        # only the embedded client needs a lock; with a server, searches must not wait behind indexing writes
+        self.lock = contextlib.nullcontext() if url else threading.Lock()
+        self.storage: str | None = None  # where the running container really keeps its data (None = unknown)
 
     # ------------------------------------------------------------ server health / docker
     def healthy(self) -> bool:
@@ -55,11 +59,19 @@ class Vectors:
             self.error = None
             return True
         except Exception as e:
-            self.error = f"Can't reach the vector database at {self.url}: {type(e).__name__}"
+            self.error = ("The vector database is still loading your library. On a hard disk this can take a few minutes." if self.starting
+                          else f"Can't reach the vector database at {self.url}: {type(e).__name__}")
             return False
 
-    def start_docker(self, wait: float = 45) -> bool:
-        """Start (or create) the local Qdrant container, then wait until it answers."""
+    def wait_started(self, cancel: threading.Event) -> None:
+        """Indexing started right after the app must not fail because Qdrant is still loading."""
+        while self.starting and not cancel.wait(0.5):
+            pass
+
+    def start_docker(self, wait: float = 900) -> bool:
+        """Start (or create) the local Qdrant container, then wait until it answers.
+
+        A hard disk needs minutes to load a big library, so the wait is long; it ends early if the container stops."""
         self.starting = True
         try:
             return self._start_docker(wait)
@@ -67,12 +79,18 @@ class Vectors:
             self.starting = False
 
     def _start_docker(self, wait: float) -> bool:
-        if self.mode != "server" or self.healthy():
+        if self.mode != "server":
             return True
+        up = self.healthy()
         host = urlparse(self.url).hostname
         if host not in ("localhost", "127.0.0.1", "::1"):
-            return False  # a remote server is the user's to run
+            return up  # a remote server is the user's to run
         docker = _docker()
+        if up:
+            # never replace a container that is answering: its vectors may be the only copy. Settings shows where they are.
+            if docker:
+                self._find_storage(docker)
+            return True
         if not docker:
             self.error = "Docker was not found. Install Docker Desktop, or clear the vector database URL in Settings to use the embedded store."
             return False
@@ -105,12 +123,39 @@ class Vectors:
         while time.time() - t < wait:
             if self.healthy():
                 log.info("Qdrant container is up at %s", self.url)
+                self._find_storage(docker)
                 return True
+            if self._inspect(docker, "{{.State.Running}} {{.State.Restarting}}") in ("false false", "true true", "false true"):
+                self.error = f"The Qdrant container stopped while starting. See why with: docker logs {CONTAINER}"
+                return False
             time.sleep(1)
         return False
 
+    @staticmethod
+    def _inspect(docker: str, fmt: str) -> str | None:
+        try:
+            r = subprocess.run([docker, "inspect", "-f", fmt, CONTAINER], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    def _find_storage(self, docker: str) -> None:
+        out = self._inspect(docker, '[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{{json $m}}{{end}}]')
+        try:
+            mounts = json.loads(out or "[]")
+        except ValueError:
+            return
+        m = next((m for m in mounts if m.get("Destination") == "/qdrant/storage"), None)
+        if m:
+            self.storage = f"Docker volume {m['Name']}" if m.get("Type") == "volume" else m.get("Source")
+            if self.server_storage and str(self.server_storage.resolve()) not in (m.get("Source") or ""):
+                log.warning("Qdrant was already running and stores its vectors in %s, not in %s", self.storage, self.server_storage)
+
     def status(self) -> dict:
-        return {"mode": self.mode, "url": self.url, "ok": self.error is None, "error": self.error, "starting": self.starting}
+        if self.error and not self.starting:
+            self.healthy()  # it may have come up since: do not keep showing an old error
+        return {"mode": self.mode, "url": self.url, "ok": self.error is None, "error": self.error, "starting": self.starting,
+                "storage": self.storage}
 
     def ensure(self, name: str, dim: int, recreate: bool = False) -> None:
         with self.lock:

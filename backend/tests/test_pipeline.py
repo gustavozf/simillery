@@ -130,6 +130,11 @@ def test_full_flow(lib):
     assert client.post("/api/auth/unlock", json={"pin": "0000"}, headers=h).status_code == 403
     sess = client.post("/api/auth/unlock", json={"pin": "1234"}, headers=h).json()["session"]
     assert client.get("/api/status", headers=h | {"x-sg-session": sess}).status_code == 200
+    # the start-up link leads to the lock screen, not to an error
+    assert client.get("/api/auth/login?token=t0k", follow_redirects=False).status_code == 303
+    assert client.post("/api/auth/lock", headers=h).status_code == 423  # only who is in can lock
+    assert client.post("/api/auth/lock", headers=h | {"x-sg-session": sess}).status_code == 200
+    assert client.get("/api/status", headers=h | {"x-sg-session": sess}).status_code == 423
 
 
 def test_broad_filter_does_not_hide_matches(lib, monkeypatch):
@@ -168,6 +173,7 @@ def test_browser_login_cookie_and_folder_browser(lib):
     assert [d["name"] for d in listing["dirs"]] == ["beach", "forest"] and listing["parent"] == str(photos.parent)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for docker is a shell script")
 def test_docker_container_moved_to_data_folder(tmp_path, monkeypatch):
     """A Qdrant container that stores its data elsewhere is replaced by one bound to <data>/qdrant-server."""
     from simillery.vectors import Vectors
@@ -197,3 +203,155 @@ def test_setup_prepares_data_folder(tmp_path):
         assert app.vectors.client.collection_exists(MEDIA) and app.vectors.client.collection_exists(FACES)
     finally:
         app.vectors.close()
+
+
+@pytest.mark.parametrize("has_gpu, expected", [(True, "CUDAExecutionProvider"), (False, "CPUExecutionProvider")])
+def test_cuda_only_with_an_nvidia_gpu(monkeypatch, has_gpu, expected):
+    """onnxruntime-gpu lists CUDA on every PC, so the face models must also check that there is a card."""
+    import onnxruntime
+    import torch
+
+    from simillery.models import _ort_providers
+
+    monkeypatch.delenv("SG_ORT_PROVIDERS", raising=False)
+    monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: has_gpu)
+    assert _ort_providers()[0] == expected
+
+
+def test_shuffle_pages_do_not_repeat(lib):
+    app, photos = lib
+    app.ensure_root(str(photos))
+    app.indexer.rescan()
+    wait_idle(app)
+    page = lambda seed, offset: [i["id"] for i in app.searcher.search({"sort": "random", "seed": seed, "offset": offset, "limit": 5})["items"]]
+    order = page(1, 0) + page(1, 5) + page(1, 10)
+    assert len(set(order)) == 13  # every item once
+    assert order != page(2, 0) + page(2, 5) + page(2, 10)
+
+
+def test_browsing_uses_the_index(tmp_path):
+    from simillery.db import Database
+    from simillery.search import SORTS
+
+    db = Database(tmp_path / "x.db")
+    for where in ("m.hidden = 0", "m.hidden = 0 AND m.gallery_id = 1"):
+        plan = " ".join(r[3] for r in db.q(
+            f"EXPLAIN QUERY PLAN SELECT m.id, m.name FROM media m WHERE {where} ORDER BY {SORTS['taken']} DESC, m.id DESC LIMIT 200"))
+        assert "browse" in plan and "TEMP B-TREE" not in plan
+
+
+def test_faces_are_batched_and_retried_after_a_failure(lib, monkeypatch):
+    """Faces go to the models in batches, and media whose face vectors could not be stored are done again."""
+    from simillery.models import Face
+    from simillery.vectors import FACES
+
+    app, photos = lib
+    batches = []
+
+    def analyze_batch(ims):
+        batches.append(len(ims))
+        # the same person in every photo and video frame
+        return [[Face((10, 10, 60, 60), 0.9, None, np.eye(512, dtype=np.float32)[0], 30.0, "male")] for _ in ims]
+
+    monkeypatch.setattr(app.faces, "analyze_batch", analyze_batch)
+    upsert = app.vectors.upsert
+    monkeypatch.setattr(app.vectors, "upsert", lambda name, *a: (_ for _ in ()).throw(OSError("timed out")) if name == FACES else upsert(name, *a))
+    app.ensure_root(str(photos))
+    app.indexer.rescan()
+    wait_idle(app)
+    assert app.db.one("SELECT count(*) FROM media WHERE faces_ok=0")[0] > 0  # still pending, not silently lost
+
+    monkeypatch.setattr(app.vectors, "upsert", upsert)
+    app.indexer.rescan()
+    wait_idle(app)
+    assert max(batches) > 1
+    # 12 photos + 1 video whose two frames show the same person
+    assert app.db.one("SELECT count(*), count(DISTINCT media_id) FROM faces")[:] == (13, 13)
+    assert app.vectors.count(FACES) == 13
+    assert app.db.one("SELECT sum(face_count), min(faces_ok) FROM media")[:] == (13, 1)
+    assert all(app.paths.face_crop(r[0]).exists() for r in app.db.q("SELECT id FROM faces"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for docker is a shell script")
+def test_running_container_is_never_replaced(tmp_path, monkeypatch):
+    """A Qdrant that already answers may hold the only copy of the vectors: report where they are, do not touch it."""
+    from simillery.vectors import Vectors
+
+    log, fake = tmp_path / "docker.log", tmp_path / "docker"
+    fake.write_text(f'#!/bin/sh\necho "$1" >> {log}\n'
+                    """echo '[{"Type":"bind","Source":"/old/place","Destination":"/qdrant/storage"}]'\n""")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    v = Vectors(tmp_path / "emb", "http://localhost:6399", server_storage=tmp_path / "qdrant-server")
+    monkeypatch.setattr(v, "healthy", lambda: True)
+    assert v.start_docker()
+    assert set(log.read_text().split()) == {"inspect"}
+    assert v.status()["storage"] == "/old/place"
+
+
+def test_detector_file_patch():
+    from simillery.models import _any_batch_size
+
+    dims = b"\x0a\x02\x08\x01\x0a\x02\x08\x03"
+    assert _any_batch_size(b"x" + dims + b"y") == b"x\x0a\x02\x12\x00\x0a\x02\x08\x03y"
+    assert _any_batch_size(b"another model") == b"another model"
+
+
+def test_hidden_items_stay_out_of_similarity_search(lib):
+    app, photos = lib
+    app.ensure_root(str(photos))
+    app.indexer.rescan()
+    wait_idle(app)
+    ids = [r[0] for r in app.db.q("SELECT id FROM media WHERE name LIKE 'sand%' ORDER BY name")]
+    with app.db.tx() as c:
+        c.execute("UPDATE media SET hidden=1 WHERE id=?", (ids[1],))
+    found = lambda **q: [i["id"] for i in app.searcher.search({"similar": [ids[0]], **q})["items"]]
+    assert ids[2] in found() and ids[1] not in found()
+    assert ids[1] in found(filters={"hidden": True})
+    assert len(found(top_k=3)) <= 3
+
+
+def test_mac_shadow_files_are_removed_from_packages(tmp_path, monkeypatch):
+    from simillery.models import _remove_mac_shadow_files
+
+    pkg = tmp_path / "shadowed_pkg"
+    (pkg / "sub").mkdir(parents=True)
+    for f in ("__init__.py", "sub/a.py", "sub/._mine.py"):
+        (pkg / f).write_text("x = 1\n")
+    (pkg / "sub" / "._a.py").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X" + b"\xb0" * 20)
+    monkeypatch.syspath_prepend(tmp_path)
+    _remove_mac_shadow_files("shadowed_pkg", "no_such_package")
+    assert sorted(p.name for p in pkg.rglob("*.py")) == ["._mine.py", "__init__.py", "a.py"]
+
+
+def test_second_start_opens_the_running_app(tmp_path, monkeypatch):
+    import threading
+    import webbrowser
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from simillery import __main__ as main
+
+    class Health(BaseHTTPRequestHandler):
+        body = b'{"ok": true, "app": "simillery"}'
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(self.body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Health)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    monkeypatch.setattr("sys.argv", ["simillery", "--port", str(srv.server_port), "--data-dir", str(tmp_path)])
+    try:
+        main.main()
+        assert opened == [f"http://127.0.0.1:{srv.server_port}/api/auth/login?token={(tmp_path / 'browser-token').read_text()}"]
+        Health.body = b"[]"  # another program on that port
+        assert not main._running(srv.server_port)
+    finally:
+        srv.shutdown()

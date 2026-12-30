@@ -62,6 +62,11 @@ export function StatusPill() {
           <p className="muted small">
             {fmtCount(status.counts.media ?? 0)} items · {fmtCount(status.counts.faces ?? 0)} faces
           </p>
+          {!!status.counts.failed && (
+            <a className="small" href="#/problems" onClick={() => setOpen(false)}>
+              {fmtCount(status.counts.failed)} {status.counts.failed === 1 ? "file" : "files"} with problems
+            </a>
+          )}
         </div>
       )}
     </div>

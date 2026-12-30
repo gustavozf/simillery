@@ -1,6 +1,7 @@
-import { Cpu, FolderPlus, RefreshCw, Trash2, Zap } from "lucide-react";
-import { useEffect, useState } from "react";
-import { api, Hardware, pickFolder, Root, setSession } from "../api";
+import { Cpu, Download, FolderMinus, FolderPlus, RefreshCw, Trash2, Upload, Zap } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api, backupUrl, Hardware, pickFolder, Root, setSession } from "../api";
+import { excludeFolder, toast } from "../components/Dialogs";
 import { fmtCount, useApp } from "../store";
 
 export const MODELS = [
@@ -20,9 +21,12 @@ export function SettingsPage() {
   const [pinMsg, setPinMsg] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
 
-  const loadRoots = () => api.roots().then(setRoots);
+  const [removed, setRemoved] = useState(0);
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const loadRoots = () => Promise.all([api.roots().then(setRoots), api.excluded().then(setExcluded)]);
   useEffect(() => {
     loadRoots();
+    api.removed().then((r) => setRemoved(r.total));
     api.hardware().then(setHw);
   }, [app.status?.busy]);
 
@@ -31,6 +35,27 @@ export function SettingsPage() {
     app.setSettings(next);
     setSaved(note);
     setTimeout(() => setSaved(null), 2500);
+  };
+
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [restoring, setRestoring] = useState(false);
+  const restore = async (f?: File) => {
+    if (!f) return;
+    setRestoring(true);
+    try {
+      let data: unknown;
+      try {
+        data = JSON.parse(await f.text());
+      } catch {
+        throw new Error("This is not a Simillery backup");
+      }
+      const r = await api.restoreBackup(data);
+      toast(`Backup restored for ${fmtCount(r.restored)} items.${r.waiting ? ` ${fmtCount(r.waiting)} wait for files that are not in the library.` : ""}`);
+      app.bumpData();
+    } catch (e: any) {
+      toast(e.message);
+    }
+    setRestoring(false);
   };
 
   const pinRequired = !!s.pin_required_cached;
@@ -71,12 +96,26 @@ export function SettingsPage() {
                   </strong>
                   <span className="muted small">
                     {fmtCount(r.count)} items · {r.last_scan ? `scanned ${new Date(r.last_scan * 1000).toLocaleString()}` : "not scanned yet"}
-                    {!r.exists && " · folder not found (drive unplugged?)"}
+                    {!r.exists && " · not connected"}
                   </span>
                 </div>
-                <button className="btn" onClick={() => api.rescan([r.id]).then(app.refreshStatus)} disabled={app.status?.busy}>
+                {!r.exists ? (
+                  <button
+                    className="btn"
+                    title="The folder is somewhere else now. Its favorites, tags and notes stay."
+                    onClick={async () => {
+                      const p = await pickFolder();
+                      if (p) await api.relocateRoot(r.id, p).then(loadRoots, (e) => toast(e.message));
+                      app.refreshStatus();
+                    }}
+                  >
+                    Change location…
+                  </button>
+                ) : (
+                <button className="btn" onClick={() => api.rescan([r.id]).then(app.refreshStatus)} disabled={app.status?.busy }>
                   <RefreshCw size={14} /> Rescan
                 </button>
+                )}
                 <button
                   className="icon-btn"
                   aria-label={`Remove ${r.path} from library`}
@@ -93,6 +132,23 @@ export function SettingsPage() {
               </li>
             ))}
           </ul>
+          {excluded.length > 0 && (
+            <>
+              <h3>Left out</h3>
+              <ul className="root-list">
+                {excluded.map((p) => (
+                  <li key={p}>
+                    <span className="ellipsis" title={p}>
+                      {p}
+                    </span>
+                    <button className="btn" disabled={app.status?.busy} onClick={() => api.include(p).then(() => (loadRoots(), app.refreshStatus()), (e) => toast(e.message))}>
+                      Include again
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <div className="row-actions">
             <button
               className="btn primary"
@@ -110,9 +166,34 @@ export function SettingsPage() {
             >
               <FolderPlus size={14} /> Add folder
             </button>
+            <button
+              className="btn"
+              disabled={!roots.length || app.status?.busy}
+              title="A folder inside one of your library folders that should not be in the library"
+              onClick={async () => {
+                const p = await pickFolder();
+                if (p && (await excludeFolder(p))) {
+                  loadRoots();
+                  app.refreshStatus();
+                }
+              }}
+            >
+              <FolderMinus size={14} /> Leave out a folder…
+            </button>
             <button className="btn" onClick={() => api.rescan().then(app.refreshStatus)} disabled={!roots.length || app.status?.busy}>
               <RefreshCw size={14} /> Rescan all
             </button>
+            <a className="btn" href="#/tags">
+              Manage tags
+            </a>
+            <a className="btn" href="#/removed">
+              Removed items{removed ? ` (${fmtCount(removed)})` : ""}
+            </a>
+            {!!app.status?.counts.failed && (
+              <a className="btn" href="#/problems">
+                Files with problems ({fmtCount(app.status.counts.failed)})
+              </a>
+            )}
           </div>
         </section>
 
@@ -127,7 +208,9 @@ export function SettingsPage() {
                   {hw.gpu
                     ? "Image understanding runs on your GPU."
                     : "No supported GPU was found. Everything works, but indexing will be noticeably slower. An NVIDIA GPU (CUDA) or Apple Silicon is recommended."}{" "}
-                  Faces run with {hw.face_providers.join(", ").replace(/ExecutionProvider/g, "") || "CPU"}.
+                  {hw.faces_on
+                    ? `Faces run on ${hw.faces_on.replace("ExecutionProvider", "")}.`
+                    : `Faces will use ${(hw.face_providers[0] ?? "CPU").replace("ExecutionProvider", "")}. This is confirmed once the face models load, during indexing.`}
                 </p>
               </div>
             </div>
@@ -164,7 +247,7 @@ export function SettingsPage() {
           <h2>Vector database</h2>
           {app.status?.vectors && (
             <p className={`small ${app.status.vectors.ok ? "ok-text" : "warn-text"}`}>
-              {app.status.vectors.mode === "embedded" ? "Using the embedded store." : app.status.vectors.ok ? `Connected to ${app.status.vectors.url}.` : app.status.vectors.error}
+              {app.status.vectors.mode === "embedded" ? "Using the embedded store." : app.status.vectors.ok ? `Connected to ${app.status.vectors.url}.${app.status.vectors.storage ? ` Vectors are stored in ${app.status.vectors.storage}.` : ""}` : app.status.vectors.error}
             </p>
           )}
           <p className="muted small">
@@ -201,6 +284,23 @@ export function SettingsPage() {
         </section>
 
         <section className="panel">
+          <h2>Backup</h2>
+          <p className="muted small">
+            One small file with your favorites, tags, notes, hidden marks, albums and saved searches. Your photos and videos are not in it. Restoring only adds: nothing you have now is
+            taken away, and marks for files that are not in the library yet wait until those files are indexed.
+          </p>
+          <div className="row-actions">
+            <a className="btn" href={backupUrl()} download>
+              <Download size={14} /> Download backup
+            </a>
+            <button className="btn" disabled={restoring} onClick={() => fileRef.current?.click()}>
+              <Upload size={14} /> {restoring ? "Restoring…" : "Restore from a backup…"}
+            </button>
+            <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => (restore(e.target.files?.[0]), (e.target.value = ""))} />
+          </div>
+        </section>
+
+        <section className="panel">
           <h2>Security</h2>
           <p className="muted small">An optional PIN is asked for when the app opens. It does not encrypt your files.</p>
           <div className="pin-form">
@@ -219,6 +319,19 @@ export function SettingsPage() {
             </div>
             {pinMsg && <p className="small">{pinMsg}</p>}
           </div>
+          {pinRequired && (
+            <label className="row-label">
+              Lock when not used for
+              <select className="input" value={s.auto_lock_minutes ?? 0} onChange={(e) => save({ auto_lock_minutes: Number(e.target.value) })}>
+                <option value={0}>Never</option>
+                {[1, 5, 15, 30, 60].map((m) => (
+                  <option key={m} value={m}>
+                    {m === 1 ? "1 minute" : `${m} minutes`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </section>
 
         <section className="panel">
@@ -229,6 +342,11 @@ export function SettingsPage() {
           <label className="row-label">
             Default thumbnail size
             <input type="range" min={100} max={360} step={10} value={s.thumb_size ?? 180} onChange={(e) => save({ thumb_size: Number(e.target.value) })} />
+          </label>
+          <label className="row-label">
+            Seconds per image in a slideshow
+            <input className="input num" type="number" min={1} max={120} defaultValue={s.slideshow_seconds ?? 5}
+              onBlur={(e) => save({ slideshow_seconds: Math.max(1, Math.min(120, Number(e.target.value) || 5)) })} />
           </label>
           <label className="row-label">
             Similar items shown in the viewer

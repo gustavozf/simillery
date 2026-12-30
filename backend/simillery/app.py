@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import threading
@@ -13,11 +14,18 @@ from .clusters import Clusters
 from .config import Paths, Settings
 from .db import Database
 from .downloads import Downloads
+from .duplicates import Duplicates
 from .indexer import Indexer
 from .jobs import Jobs
 from .models import Clip, FaceAnalyzer, hardware
+from .people import People
+from .playable import Playable
+from .probe import Probes
 from .search import Searcher
+from .shelf import Shelf
 from .vectors import MEDIA, Vectors
+
+log = logging.getLogger("simillery.app")
 
 
 class App:
@@ -35,6 +43,11 @@ class App:
         self.indexer = Indexer(self)
         self.searcher = Searcher(self)
         self.clusters = Clusters(self)
+        self.people = People(self)
+        self.shelf = Shelf(self)
+        self.playable = Playable(self.paths.playable)
+        self.probes = Probes(self)
+        self.duplicates = Duplicates(self)
         self.downloads = Downloads(self) if start_downloads else None
         self.sessions: set[str] = set()
         self._hw = None
@@ -74,20 +87,25 @@ class App:
             c.execute("DELETE FROM cluster_members")
             c.execute("DELETE FROM clusters")
 
-    def rebuild_clusters(self) -> None:
-        if self.jobs.running("clusters"):
+    def run_job(self, kind: str, label: str, fn) -> None:
+        """Run fn(job) in the background, one at a time per kind."""
+        if self.jobs.running(kind):
             return
-        job = self.jobs.start("clusters", "Building similarity clusters")
+        job = self.jobs.start(kind, label)
 
         def run():
             err = None
             try:
-                self.clusters.build(job)
+                fn(job)
             except Exception as e:
+                log.exception("%s failed", kind)
                 err = f"{type(e).__name__}: {e}"
             self.jobs.finish(job, err)
 
-        threading.Thread(target=run, daemon=True, name="clusters").start()
+        threading.Thread(target=run, daemon=True, name=kind).start()
+
+    def rebuild_clusters(self) -> None:
+        self.run_job("clusters", "Building similarity clusters", self.clusters.build)
 
     # ------------------------------------------------------------ PIN
     @property

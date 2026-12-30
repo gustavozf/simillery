@@ -32,6 +32,7 @@ DEFAULTS: dict = {
     "downloads_dir": "",  # empty = <data dir>/downloads
     "blur_on_start": False,
     "thumb_size": 180,
+    "slideshow_seconds": 5,
     "similar_count": 12,  # N: similar images/videos shown in the viewer
     "similar_faces_count": 6,  # M: similar faces shown per detected face
     # default minimum similarity per kind of search (None = show all); text, image and face scores use different scales
@@ -41,6 +42,7 @@ DEFAULTS: dict = {
     # clusters: members less similar than this to their cluster's centre are left out; smaller clusters are hidden
     "cluster_min_similarity": 0.0,
     "cluster_min_size": 1,
+    "auto_lock_minutes": 0,  # with a PIN: lock after this long without use; 0 = never
     "pin_hash": "",
     "pin_salt": "",
     "cpu_notice_dismissed": False,
@@ -48,6 +50,14 @@ DEFAULTS: dict = {
 
 # Keys the frontend may never read back.
 SECRET_KEYS = {"pin_hash", "pin_salt"}
+
+
+def discard(path: Path) -> None:
+    """Delete a file the app made. Windows refuses while it is being shown: then it stays, which does no harm."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class Settings:
@@ -85,12 +95,14 @@ class Paths:
         self.data = (data_dir or default_data_dir()).resolve()
         self.thumbs = self.data / "thumbs"
         self.faces = self.data / "faces"
+        self.shelf = self.data / "removed"  # thumbnails of items taken out of the library
+        self.playable = self.data / "playable"  # converted copies of videos that browsers cannot show
         self.models = self.data / "models"
         self.qdrant = self.data / "qdrant"  # embedded mode
         self.qdrant_server = self.data / "qdrant-server"  # Docker container storage (bind mount)
         self.db = self.data / "library.db"
         self.download_archive = self.data / "gallery-dl-archive.sqlite3"
-        for p in (self.data, self.thumbs, self.faces, self.models):
+        for p in (self.data, self.thumbs, self.faces, self.shelf, self.playable, self.models):
             p.mkdir(parents=True, exist_ok=True)
 
     def thumb(self, media_id: int) -> Path:
@@ -100,3 +112,6 @@ class Paths:
     def face_crop(self, face_id: int) -> Path:
         shard = f"{face_id % 256:02x}"
         return self.faces / shard / f"{face_id}.webp"
+
+    def shelf_thumb(self, shelf_id: int) -> Path:
+        return self.shelf / f"{shelf_id}.webp"

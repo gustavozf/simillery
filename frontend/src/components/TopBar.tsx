@@ -1,7 +1,8 @@
-import { Eye, EyeOff, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { faceUrl, Filters, thumbUrl } from "../api";
-import { go, hasQuery, useApp, useRoute } from "../store";
+import { Lock, BookmarkPlus, Eye, EyeOff, ImageUp, Search, SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api, faceUrl, Filters, probeUrl, thumbUrl } from "../api";
+import { baseName, go, hasQuery, useApp, useRoute } from "../store";
+import { askName, toast } from "./Dialogs";
 import { FilterDrawer } from "./FilterDrawer";
 import { StatusPill } from "./StatusPill";
 
@@ -15,11 +16,11 @@ export function TopBar() {
   const submit = () => {
     app.patchQuery({ text: text.trim() || undefined });
     // pages without a grid send the search to the Library
-    if (["galleries", "downloads", "settings"].includes(route.page)) go("#/library");
+    if (["galleries", "duplicates", "removed", "problems", "people", "albums", "tags", "downloads", "settings"].includes(route.page)) go("#/library");
   };
 
   const f = app.query.filters ?? {};
-  const activeFilters = Object.entries(f).filter(([, v]) => v !== undefined && v !== false && v !== "" && !(Array.isArray(v) && !v.length));
+  const activeFilters = Object.entries(f).filter(([, v]) => v !== undefined && v !== false && v !== "" && !(Array.isArray(v) && !v.length)).length + app.minScoresChanged;
 
   return (
     <>
@@ -46,6 +47,7 @@ export function TopBar() {
               <X size={14} />
             </button>
           )}
+          <ImageSearch />
           <div className="seg" role="radiogroup" aria-label="Search mode">
             {(["semantic", "exact"] as const).map((m) => (
               <button
@@ -62,9 +64,9 @@ export function TopBar() {
             ))}
           </div>
         </form>
-        <button className={`btn${activeFilters.length ? " active" : ""}`} onClick={() => setDrawer(true)} aria-label="Filters">
+        <button className={`btn${activeFilters ? " active" : ""}`} onClick={() => setDrawer(true)} aria-label="Filters">
           <SlidersHorizontal size={15} /> Filters
-          {activeFilters.length > 0 && <span className="count-badge">{activeFilters.length}</span>}
+          {activeFilters > 0 && <span className="count-badge">{activeFilters}</span>}
         </button>
         <div className="topbar-right">
           <StatusPill />
@@ -77,6 +79,11 @@ export function TopBar() {
           >
             {app.blur ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
+          {app.settings.pin_required_cached && (
+            <button className="icon-btn" onClick={() => api.lock().catch(() => {})} aria-label="Lock now" title="Lock now">
+              <Lock size={17} />
+            </button>
+          )}
         </div>
       </div>
       {hasQuery(app.query) && <QueryChips filters={f} />}
@@ -88,7 +95,7 @@ export function TopBar() {
 const FILTER_LABEL: Record<string, (v: any) => string> = {
   kind: (v) => (v === "video" ? "Videos" : "Images"),
   favorite: () => "Favorites",
-  hidden: () => "Including hidden",
+  hidden: (v) => (v === "only" ? "Only hidden" : "Including hidden"),
   date_from: (v) => `From ${new Date(v * 1000).toLocaleDateString()}`,
   date_to: (v) => `Until ${new Date(v * 1000).toLocaleDateString()}`,
   camera: (v) => `Camera: ${v.join(", ")}`,
@@ -97,7 +104,8 @@ const FILTER_LABEL: Record<string, (v: any) => string> = {
   gender: (v) => (v === "female" ? "Female" : "Male"),
   age_min: (v) => `Age ≥ ${v}`,
   age_max: (v) => `Age ≤ ${v}`,
-  root_id: () => "In one folder",
+  folder: (v) => `In ${baseName(v)}`,
+  gallery_id: () => "In one gallery",
   name: (v) => `Name has "${v}"`,
 };
 
@@ -108,6 +116,17 @@ function QueryChips({ filters }: { filters: Filters }) {
     const next = { ...filters };
     delete next[k];
     app.setFilters(next);
+  };
+  const save = async () => {
+    const known = await api.searches().catch(() => []);
+    const name = await askName({
+      title: "Save this search",
+      label: "Name",
+      confirm: "Save",
+      value: q.text ?? "",
+      warn: (n) => known.some((s) => s.name.toLowerCase() === n.toLowerCase()) && "A saved search with this name exists. It will be replaced.",
+    });
+    if (name) api.saveSearch(name, q).then(() => (window.dispatchEvent(new Event("searches")), toast(`Saved. “${name}” is in the sidebar.`)), (e) => toast(e.message));
   };
   return (
     <div className="chipbar" aria-label="Active search">
@@ -135,6 +154,27 @@ function QueryChips({ filters }: { filters: Filters }) {
           </button>
         </span>
       ) : null}
+      {q.probe ? (
+        <>
+          <span className="chip big with-thumb">
+            <img src={probeUrl(q.probe, q.probe_face)} alt="" className={app.blur ? "blurred" : ""} /> {q.probe_face === undefined ? "Similar to your image" : "This face from your image"}
+            <button aria-label="Remove image" onClick={() => app.patchQuery({ probe: undefined, probe_face: undefined, probe_faces: undefined })}>
+              <X size={12} />
+            </button>
+          </span>
+          {!!q.probe_faces && (
+            <span className="probe-faces" role="group" aria-label="Search by a face of this image">
+              {[undefined, ...Array.from({ length: q.probe_faces }, (_, i) => i)]
+                .filter((i) => i !== q.probe_face)
+                .map((i) => (
+                  <button key={i ?? "all"} className="face-rec" title={i === undefined ? "Search with the whole image" : "Find this face"} onClick={() => app.patchQuery({ probe_face: i })}>
+                    <img src={probeUrl(q.probe!, i)} alt={i === undefined ? "Whole image" : `Face ${i + 1}`} className={app.blur ? "blurred" : ""} />
+                  </button>
+                ))}
+            </span>
+          )}
+        </>
+      ) : null}
       {Object.entries(filters)
         .filter(([k, v]) => FILTER_LABEL[k] && v !== undefined && v !== false && v !== "" && !(Array.isArray(v) && !v.length))
         .map(([k, v]) => (
@@ -148,6 +188,75 @@ function QueryChips({ filters }: { filters: Filters }) {
       <button className="link" onClick={app.clearQuery}>
         Clear all
       </button>
+      {!q.probe && (
+        <button className="link quiet" onClick={save} title="Keep this search in the sidebar">
+          <BookmarkPlus size={13} /> Save search
+        </button>
+      )}
     </div>
+  );
+}
+
+/** Search with an image that is not in the library: choose it, drop it anywhere on the window, or paste it. */
+function ImageSearch() {
+  const app = useApp();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState(false);
+
+  const run = async (file?: File | null) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const r = await api.probe(file);
+      app.openViewer(null);
+      app.setQuery({ mode: app.query.mode, probe: r.id, probe_faces: r.faces });
+      go("#/library");
+    } catch (e: any) {
+      toast(e.message);
+    }
+    setBusy(false);
+  };
+
+  useEffect(() => {
+    const hasFile = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+    const drag = (e: DragEvent) => {
+      if (!hasFile(e)) return;
+      e.preventDefault(); // else the browser opens the file in place of the app
+      setOver(true);
+    };
+    const leave = (e: DragEvent) => !e.relatedTarget && setOver(false);
+    const drop = (e: DragEvent) => {
+      if (!hasFile(e)) return;
+      e.preventDefault();
+      setOver(false);
+      run(e.dataTransfer!.files[0]);
+    };
+    const paste = (e: ClipboardEvent) => {
+      const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+      if (!file || document.querySelector(".dialog")) return;
+      e.preventDefault();
+      run(file);
+    };
+    window.addEventListener("dragover", drag);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    window.addEventListener("paste", paste);
+    return () => {
+      window.removeEventListener("dragover", drag);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("paste", paste);
+    };
+  });
+
+  return (
+    <>
+      <button type="button" className="icon-btn small" aria-label="Search with an image" title="Search with an image from your computer (or drop or paste one)" disabled={busy} onClick={() => input.current?.click()}>
+        <ImageUp size={16} className={busy ? "pulse" : ""} />
+      </button>
+      <input ref={input} type="file" accept="image/*,.heic,.heif" hidden onChange={(e) => (run(e.target.files?.[0]), (e.target.value = ""))} />
+      {over && <div className="drop-hint">Drop an image to find similar ones</div>}
+    </>
   );
 }

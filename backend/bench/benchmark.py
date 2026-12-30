@@ -73,7 +73,7 @@ def machine(app) -> dict:
     if platform.system() == "Darwin":
         cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
     return {"cpu": cpu, "os": f"{platform.system()} {platform.release()}", "model": app.settings.get("clip_model"),
-            "embeddings_on": app.hardware["name"], "faces_on": app.hardware["face_providers"][0], "vectors": app.vectors.mode}
+            "embeddings_on": app.hardware["name"], "faces_on": app.faces.running_on or app.hardware["face_providers"][0], "vectors": app.vectors.mode}
 
 
 def bench_index(app, folder: Path) -> dict:

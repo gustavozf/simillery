@@ -1,16 +1,19 @@
-import { ChevronDown, ChevronRight, FileUp, RotateCw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileUp, FolderOpen, Pause, Play, RotateCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, Download } from "../api";
-import { useApp } from "../store";
+import { go, useApp } from "../store";
 
 const STATUS: Record<string, string> = {
   queued: "Queued",
   counting: "Counting files",
   downloading: "Downloading",
   indexing: "Indexing",
+  paused: "Paused",
   done: "Done",
   failed: "Failed",
 };
+
+const PAUSABLE = ["queued", "counting", "downloading"];
 
 export function DownloadsPage() {
   const app = useApp();
@@ -28,7 +31,7 @@ export function DownloadsPage() {
     });
   useEffect(() => {
     refresh();
-    const active = () => items.some((i) => !["done", "failed"].includes(i.status));
+    const active = () => items.some((i) => !["done", "failed", "paused"].includes(i.status));
     const t = setInterval(refresh, active() ? 1000 : 4000);
     return () => clearInterval(t);
   }, [items.map((i) => i.status).join()]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -43,6 +46,8 @@ export function DownloadsPage() {
     app.refreshStatus();
   };
 
+  const waiting = items.filter((i) => PAUSABLE.includes(i.status)).length;
+  const paused = items.filter((i) => i.status === "paused").length;
   const finished = items.filter((i) => i.status === "done").length;
 
   return (
@@ -55,6 +60,16 @@ export function DownloadsPage() {
           </p>
         </div>
         <div className="head-tools">
+          {waiting > 0 && (
+            <button className="btn" onClick={() => api.pauseDownloads().then(refresh)}>
+              <Pause size={14} /> Pause all
+            </button>
+          )}
+          {paused > 0 && (
+            <button className="btn" onClick={() => api.resumeDownloads().then(refresh)}>
+              <Play size={14} /> Resume all
+            </button>
+          )}
           <button className="btn" onClick={() => api.retryDownloads().then(refresh)} disabled={!items.length} title="Run every item again; only new files are fetched">
             <RotateCw size={14} /> Retry all
           </button>
@@ -77,8 +92,8 @@ export function DownloadsPage() {
             rows={3}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Paste one or more gallery URLs, one per line"
-            aria-label="Gallery URLs"
+            placeholder="Paste links to galleries or videos, one per line"
+            aria-label="Links"
             onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "Enter" && add(text)}
           />
           <div className="dl-actions">
@@ -106,7 +121,7 @@ export function DownloadsPage() {
         {items.length === 0 ? (
           <div className="empty">
             <strong>The queue is empty.</strong>
-            <p>Downloads use gallery-dl, which supports hundreds of sites. Public galleries only: logins and cookies are not managed.</p>
+            <p>Downloads use gallery-dl for galleries and yt-dlp for video sites, which support thousands of sites. Public galleries only: logins and cookies are not managed.</p>
           </div>
         ) : (
           <ul className="dl-list">
@@ -138,6 +153,26 @@ export function DownloadsPage() {
                         {d.total ? `${d.done} / ${d.total}` : d.done ? `${d.done}` : ""} {d.total || d.done ? "files" : ""}
                       </span>
                     </div>
+                    {d.gallery_id !== null && (
+                      <a className="btn small" href={`#/gallery/${d.gallery_id}`}>
+                        <FolderOpen size={14} /> Open
+                      </a>
+                    )}
+                    {d.folder && (
+                      <button className="btn small" onClick={() => (app.setQuery({ mode: app.query.mode, filters: { folder: d.folder! } }), go("#/library"))}>
+                        <FolderOpen size={14} /> Open
+                      </button>
+                    )}
+                    {PAUSABLE.includes(d.status) && (
+                      <button className="icon-btn small" aria-label="Pause" title="Pause" onClick={() => api.pauseDownloads([d.id]).then(refresh)}>
+                        <Pause size={14} />
+                      </button>
+                    )}
+                    {d.status === "paused" && (
+                      <button className="icon-btn small" aria-label="Resume" title="Resume" onClick={() => api.resumeDownloads([d.id]).then(refresh)}>
+                        <Play size={14} />
+                      </button>
+                    )}
                     <button className="icon-btn small" aria-label="Retry" title="Retry" disabled={!["done", "failed"].includes(d.status)} onClick={() => api.retryDownloads([d.id]).then(refresh)}>
                       <RotateCw size={14} />
                     </button>

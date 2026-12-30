@@ -44,4 +44,22 @@ fi
 step "Data folder, databases and AI models (first run downloads about 2 GB)"
 (cd backend && uv run simillery --setup "$@")
 
-step "Done. Start Simillery with ./run.sh"
+chmod +x Simillery.command  # git on some drives does not keep this
+if [ "$(uname)" = Linux ]; then
+  step "Simillery in the applications menu"
+  apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  mkdir -p "$apps"
+  # an interactive shell, so that uv and node are found where your terminal finds them
+  cat > "$apps/simillery.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Simillery
+Comment=Search your photos and videos by what is in them
+Exec=bash -ic "bash '$PWD/Simillery.command'"
+Icon=$PWD/frontend/public/favicon.png
+Terminal=true
+Categories=Graphics;Photography;
+EOF
+fi
+
+step "Done. Start Simillery with ./run.sh, from the applications menu (Linux), or by double-clicking Simillery.command (macOS)"
