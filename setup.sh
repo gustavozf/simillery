@@ -5,9 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
-# Simillery keeps its own Python environment in backend/.venv, even when the shell points uv elsewhere
-export UV_PROJECT_ENVIRONMENT="$PWD/backend/.venv"
-unset VIRTUAL_ENV
+. ./python-env.sh
 
 step "Checking tools"
 command -v uv >/dev/null || { echo "uv not found. Install it: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2; exit 1; }
@@ -18,7 +16,7 @@ fi
 command -v npm >/dev/null || { echo "npm not found. Install Node 22, e.g.: fnm install 22" >&2; exit 1; }
 echo "uv $(uv --version | cut -d' ' -f2), node $(node --version)"
 
-step "Python libraries (backend/.venv)"
+step "Python libraries ($UV_PROJECT_ENVIRONMENT)"
 (cd backend && uv sync --locked)
 
 step "UI libraries and build"

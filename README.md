@@ -127,7 +127,7 @@ powershell -ExecutionPolicy Bypass -File run.ps1
 
 **After that, start it with a double-click:** `Simillery.command` on macOS, `Simillery.cmd` on Windows, or Simillery in the applications menu on Linux (the setup adds it). Closing the window that opens stops the app. The Windows scripts have not been tried on a real Windows computer yet.
 
-The scripts are safe to run again, and they always use the project's own `backend/.venv`, even if your shell points uv at a shared environment (`UV_PROJECT_ENVIRONMENT`). Or step by step:
+The scripts are safe to run again, and they always use the project's own environment (`backend/.venv`; see [Troubleshooting](#troubleshooting) for external drives on macOS), even if your shell points uv at a shared environment (`UV_PROJECT_ENVIRONMENT`). Or step by step:
 
 The Python side uses [uv](https://docs.astral.sh/uv/). Install it once with `curl -LsSf https://astral.sh/uv/install.sh | sh` (macOS/Linux) or `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"` (Windows).
 
@@ -228,6 +228,7 @@ The tests use small stand-in models (`SG_FAKE_MODELS=1`) and the embedded vector
 - **The browser can't connect**: the engine has stopped. The terminal where you ran `uv run simillery` shows the error.
 - **A video doesn't play, or has no sound**: press **Convert** in the viewer. The original is not changed.
 - **Some files are not indexed**: **Settings → Library folders** lists them with the reason, and can try them again.
+- **macOS, repo on an external drive**: on drives that are not in a Mac format (exFAT, for example), macOS puts hidden `._` files next to every file, which breaks Python packages. `setup.sh` and `run.sh` notice this and keep the Python environment in `~/.local/share/simillery/venv` instead of `backend/.venv`. Start the app with them, not with `uv run` directly. Your library data stays in `data/`.
 - **YouTube links fail**: yt-dlp needs a JavaScript program for them. Node 22, which builds the UI, is enough; [Deno](https://deno.com) works too.
 - **Downloads fail** for sites that need a login: account and cookie management are intentionally not included.
 
